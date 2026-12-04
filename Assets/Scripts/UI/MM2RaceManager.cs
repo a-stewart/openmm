@@ -1448,6 +1448,7 @@ namespace MM2.UI
                                 Quaternion uprightRot = Quaternion.Euler(0f, car.transform.eulerAngles.y, 0f);
                                 rb.MoveRotation(uprightRot);
                             }
+                            car.ResetPhysicsState();
                         }
 
                         IsPlayerTotaled = false;

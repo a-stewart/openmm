@@ -36,7 +36,7 @@ namespace MM2.Vehicle
         public bool HasSirens => siren0GlowObj != null || siren1GlowObj != null;
 
         [Header("Vehicle Simulation Physics")]
-        [Tooltip("Vehicle simulation parameters parsed from .vehcarsim, .vehGyro, and .asNode")]
+        [Tooltip("Vehicle simulation parameters parsed from .vehcarsim, .vehGyro, .vehStuck, and .asNode")]
         public MM2CarSimConfig carSimConfig = new MM2CarSimConfig();
 
         [Header("Engine & Transmission")]
@@ -96,28 +96,22 @@ namespace MM2.Vehicle
 
         [SerializeField] private Rigidbody rb;
         private float rawSteerInput;
-        private float discreteSteerState;
-        private float fullLockDriftFactor;
-        private float sustainedTurnDrift;
-        private float handbrakeEntryMoveSign;
-        private float handbrakeSpinSign;
-        private Vector3 handbrakeEntryForward;
+        private float rawThrottleInput;
+        private bool pendingShiftUp;
+        private bool pendingShiftDown;
         private ParticleSystem tireSmokeRL;
         private ParticleSystem tireSmokeRR;
 
-        // Vehicle simulation physics instances
-        private readonly MM2Engine simEngine = new MM2Engine();
-        private readonly MM2Transmission simTrans = new MM2Transmission();
-        private readonly MM2Drivetrain poweredDrivetrain = new MM2Drivetrain();
-        private readonly MM2Drivetrain freeDrivetrain = new MM2Drivetrain();
-        private readonly MM2Wheel[] simWheels =
-        {
-            new MM2Wheel(), // 0: Front Left  (+0x4B8 in vehCarSim)
-            new MM2Wheel(), // 1: Front Right (+0x724 in vehCarSim)
-            new MM2Wheel(), // 2: Rear Left   (+0x990 in vehCarSim)
-            new MM2Wheel()  // 3: Rear Right  (+0xBFC in vehCarSim)
-        };
-        private bool simInitialized;
+        // Pluggable physics engine strategy
+        private IVehiclePhysicsEngine physicsEngine;
+        private VehiclePhysicsEngineType activeEngineType = VehiclePhysicsEngineType.Arcade;
+        private readonly VehiclePhysicsContext physicsContext = new VehiclePhysicsContext();
+        private bool hasExplicitWheelMounts;
+        private bool engineInitialized;
+
+        // Fallback telemetry instances when AuthenticMM2 is active and callers inspect SimEngine/SimTransmission
+        private readonly MM2Engine fallbackSimEngine = new MM2Engine();
+        private readonly MM2Transmission fallbackSimTrans = new MM2Transmission();
 
         public static bool IsInputLocked =>
             MM2.UI.MM2RaceManager.Instance != null &&
@@ -126,7 +120,10 @@ namespace MM2.Vehicle
              MM2.UI.MM2RaceManager.Instance.IsSinkingInWater ||
              MM2.UI.MM2RaceManager.Instance.IsPlayerTotaled ||
              MM2.UI.MM2RaceManager.Instance.IsCruiseRepairZoomingIn);
+
         public MM2VehicleDamage VehicleDamage { get; set; }
+        public VehiclePhysicsEngineType ActivePhysicsEngineType => activeEngineType;
+        public IVehiclePhysicsEngine ActivePhysicsEngine => physicsEngine;
         public float CurrentSpeedMph => currentSpeedMph;
         public float CurrentThrottle => currentThrottle;
         public float CurrentSteer => currentSteer;
@@ -139,13 +136,17 @@ namespace MM2.Vehicle
         {
             get
             {
+                if (physicsEngine != null)
+                {
+                    return physicsEngine.Telemetry.IsReversing;
+                }
                 float fwd = ForwardSpeedMs;
                 if (currentThrottle > 0.05f || fwd > 0.25f) return false;
                 return fwd < -0.45f || (fwd <= 0.25f && currentThrottle < -0.05f);
             }
         }
-        public MM2Engine SimEngine => simEngine;
-        public MM2Transmission SimTransmission => simTrans;
+        public MM2Engine SimEngine => (physicsEngine is ArcadePhysicsEngine arcade) ? arcade.SimEngine : fallbackSimEngine;
+        public MM2Transmission SimTransmission => (physicsEngine is ArcadePhysicsEngine arcade) ? arcade.SimTransmission : fallbackSimTrans;
 
         private void Awake()
         {
@@ -153,19 +154,74 @@ namespace MM2.Vehicle
             rb.interpolation = RigidbodyInterpolation.Interpolate;
             rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
 
-            // Enforce upgraded arcade base tune even if scene/prefab serialized older values
+            MM2.UI.MM2GameSession.EnsureSettingsLoaded();
+            activeEngineType = GetConfiguredEngineType();
+
             EnforceMinimumBaseTune();
             ApplyPhysicsAndWheelTune();
         }
 
+        private static VehiclePhysicsEngineType GetConfiguredEngineType()
+        {
+            return MM2.UI.MM2GameSession.PhysicsEngine == (int)VehiclePhysicsEngineType.AuthenticMM2
+                ? VehiclePhysicsEngineType.AuthenticMM2
+                : VehiclePhysicsEngineType.Arcade;
+        }
+
         /// <summary>
-        /// Applies the `.vehcarsim`, `.vehGyro`, and `.asNode` configuration to this vehicle.
+        /// Switches the active vehicle physics engine backend at runtime.
+        /// </summary>
+        public void SetPhysicsEngine(VehiclePhysicsEngineType engineType)
+        {
+            if (physicsEngine != null && activeEngineType == engineType && engineInitialized)
+            {
+                return;
+            }
+
+            if (physicsEngine != null)
+            {
+                physicsEngine.Shutdown();
+                physicsEngine = null;
+            }
+
+            activeEngineType = engineType;
+            engineInitialized = false;
+            ApplyPhysicsAndWheelTune();
+        }
+
+        /// <summary>
+        /// Supplies authentic un-offset wheel pivot mounts (from `.mtx` / `.bms`) for the active vehicle.
+        /// </summary>
+        public void SetWheelMounts(VehicleWheelMount fl, VehicleWheelMount fr, VehicleWheelMount rl, VehicleWheelMount rr)
+        {
+            physicsContext.WheelMounts[0] = fl;
+            physicsContext.WheelMounts[1] = fr;
+            physicsContext.WheelMounts[2] = rl;
+            physicsContext.WheelMounts[3] = rr;
+            hasExplicitWheelMounts = true;
+        }
+
+        /// <summary>
+        /// Clears transient physics engine state (tire deflection, shaft velocity, stuck timer, steering filter).
+        /// </summary>
+        public void ResetPhysicsState()
+        {
+            pendingShiftUp = false;
+            pendingShiftDown = false;
+            if (physicsEngine != null)
+            {
+                physicsEngine.ResetState();
+            }
+        }
+
+        /// <summary>
+        /// Applies the `.vehcarsim`, `.vehGyro`, `.vehStuck`, and `.asNode` configuration to this vehicle.
         /// </summary>
         public void ApplyMM2CarSimConfig(MM2CarSimConfig cfg)
         {
             if (cfg == null) return;
             carSimConfig = cfg;
-            simInitialized = false;
+            engineInitialized = false;
         }
 
         /// <summary>
@@ -203,8 +259,7 @@ namespace MM2.Vehicle
         }
 
         /// <summary>
-        /// Initializes the vehicle simulation subsystems (engine, transmission, drivetrain, and wheels)
-        /// and applies Rigidbody mass, inertia box, center of mass, and WheelCollider parameters.
+        /// Initializes the active <see cref="IVehiclePhysicsEngine"/> and applies Rigidbody &amp; wheel parameters.
         /// </summary>
         public void ApplyPhysicsAndWheelTune()
         {
@@ -219,176 +274,94 @@ namespace MM2.Vehicle
                 maxSpeedMph = carSimConfig.TransHigh * redlineRatio;
             }
 
-            if (rb != null)
+            VehiclePhysicsEngineType desiredType = GetConfiguredEngineType();
+            if (physicsEngine != null && physicsEngine.EngineType != desiredType)
             {
-                rb.mass = vehicleMassKg;
-                rb.centerOfMass = centerOfMassOffset;
-                rb.ResetInertiaTensor();
-                rb.angularDamping = 2.5f;
+                physicsEngine.Shutdown();
+                physicsEngine = null;
             }
 
-            // Initialize MM2Wheels
-            Vector3 flPos = frontLeftCollider != null ? frontLeftCollider.transform.localPosition : new Vector3(-0.74f, 0.34f, 1.40f);
-            Vector3 frPos = frontRightCollider != null ? frontRightCollider.transform.localPosition : new Vector3(0.74f, 0.34f, 1.40f);
-            Vector3 rlPos = rearLeftCollider != null ? rearLeftCollider.transform.localPosition : new Vector3(-0.74f, 0.34f, -1.40f);
-            Vector3 rrPos = rearRightCollider != null ? rearRightCollider.transform.localPosition : new Vector3(0.74f, 0.34f, -1.40f);
-            float fRad = frontLeftCollider != null ? frontLeftCollider.radius : 0.35f;
-            float rRad = rearLeftCollider != null ? rearLeftCollider.radius : 0.35f;
-
-            // Ensure the chassis BoxCollider has generous ground clearance above curbs (bottom >= 0.48m)
-            // and zero friction so bumpers/underbody never snag or high-center on sidewalks or steep hills.
-            ConfigureForgivingChassisCollider(Mathf.Max(fRad, rRad));
-
-            simWheels[0].Initialize(carSimConfig.WheelFront, flPos, fRad, vehicleMassKg, carSimConfig.CenterOfGravity, true);
-            simWheels[1].Initialize(carSimConfig.WheelFront, frPos, fRad, vehicleMassKg, carSimConfig.CenterOfGravity, true);
-            simWheels[2].Initialize(carSimConfig.WheelBack, rlPos, rRad, vehicleMassKg, carSimConfig.CenterOfGravity, false);
-            simWheels[3].Initialize(carSimConfig.WheelBack, rrPos, rRad, vehicleMassKg, carSimConfig.CenterOfGravity, false);
-
-            // Initialize MM2Engine & MM2Transmission
-            simEngine.ApplyConfig(carSimConfig);
-            float driveWheelRadius = (carSimConfig.DrivetrainType == 1) ? fRad : rRad;
-            simTrans.ApplyConfig(carSimConfig, driveWheelRadius, simEngine);
-
-            // Configure DrivetrainType (0 = RWD, 1 = FWD, 2 = AWD)
-            if (carSimConfig.DrivetrainType == 1)
+            activeEngineType = desiredType;
+            if (physicsEngine == null)
             {
-                // Front-Wheel Drive
-                poweredDrivetrain.Configure(
-                    carSimConfig.DrivetrainAngInertia,
-                    carSimConfig.DrivetrainBrakeDynamicCoef,
-                    carSimConfig.DrivetrainBrakeStaticCoef,
-                    true,
-                    simWheels[0], simWheels[1]);
-                freeDrivetrain.Configure(
-                    carSimConfig.FreetrainAngInertia,
-                    carSimConfig.FreetrainBrakeDynamicCoef,
-                    carSimConfig.FreetrainBrakeStaticCoef,
-                    false,
-                    simWheels[2], simWheels[3]);
-            }
-            else if (carSimConfig.DrivetrainType == 2)
-            {
-                // All-Wheel Drive
-                poweredDrivetrain.Configure(
-                    carSimConfig.DrivetrainAngInertia,
-                    carSimConfig.DrivetrainBrakeDynamicCoef,
-                    carSimConfig.DrivetrainBrakeStaticCoef,
-                    true,
-                    simWheels[0], simWheels[1], simWheels[2], simWheels[3]);
-                freeDrivetrain.Configure(
-                    carSimConfig.FreetrainAngInertia,
-                    carSimConfig.FreetrainBrakeDynamicCoef,
-                    carSimConfig.FreetrainBrakeStaticCoef,
-                    false);
-            }
-            else
-            {
-                // Rear-Wheel Drive (default)
-                poweredDrivetrain.Configure(
-                    carSimConfig.DrivetrainAngInertia,
-                    carSimConfig.DrivetrainBrakeDynamicCoef,
-                    carSimConfig.DrivetrainBrakeStaticCoef,
-                    true,
-                    simWheels[2], simWheels[3]);
-                freeDrivetrain.Configure(
-                    carSimConfig.FreetrainAngInertia,
-                    carSimConfig.FreetrainBrakeDynamicCoef,
-                    carSimConfig.FreetrainBrakeStaticCoef,
-                    false,
-                    simWheels[0], simWheels[1]);
+                physicsEngine = CreatePhysicsEngine(activeEngineType);
             }
 
-            ConfigureWheelColliderFromMM2(frontLeftCollider, simWheels[0], forwardGripStiffness, frontSidewaysGripStiffness);
-            ConfigureWheelColliderFromMM2(frontRightCollider, simWheels[1], forwardGripStiffness, frontSidewaysGripStiffness);
-            ConfigureWheelColliderFromMM2(rearLeftCollider, simWheels[2], forwardGripStiffness, rearSidewaysGripStiffness);
-            ConfigureWheelColliderFromMM2(rearRightCollider, simWheels[3], forwardGripStiffness, rearSidewaysGripStiffness);
+            PopulatePhysicsContext();
+            physicsEngine.Initialize(physicsContext);
 
-            simInitialized = true;
+            // Keep fallback telemetry metadata valid when AuthenticMM2 is active
+            fallbackSimEngine.ApplyConfig(carSimConfig);
+            float driveRad = Mathf.Max(0.25f, physicsContext.WheelMounts[carSimConfig.DrivetrainType == 1 ? 0 : 2].Radius);
+            fallbackSimTrans.ApplyConfig(carSimConfig, driveRad, fallbackSimEngine);
+
+            engineInitialized = true;
         }
 
-        /// <summary>
-        /// Ensures the chassis BoxCollider bottom sits well above street curbs (>= 0.48m)
-        /// and uses a zero-friction PhysicsMaterial so bumpers and the underbody never snag or beach on curbs.
-        /// </summary>
-        private void ConfigureForgivingChassisCollider(float maxWheelRadius)
+        private static IVehiclePhysicsEngine CreatePhysicsEngine(VehiclePhysicsEngineType type)
         {
-            BoxCollider boxCol = GetComponent<BoxCollider>();
-            if (boxCol == null) return;
-
-            boxCol.enabled = true;
-            boxCol.isTrigger = false;
-
-            // Keep the bottom of the chassis box above the wheel hubs and above all 15-30cm street curbs
-            float minBottomY = Mathf.Max(0.42f, maxWheelRadius * 1.25f);
-            float topY = Mathf.Max(minBottomY + 0.80f, boxCol.center.y + boxCol.size.y * 0.5f);
-            float newSizeY = topY - minBottomY;
-            float newCenterY = minBottomY + newSizeY * 0.5f;
-
-            // Keep full chassis width/length while avoiding sharp overhang snags on angled curbs
-            float newSizeX = Mathf.Clamp(boxCol.size.x, 1.65f, 1.82f);
-            float newSizeZ = Mathf.Clamp(boxCol.size.z, 4.10f, 4.55f);
-
-            boxCol.size = new Vector3(newSizeX, newSizeY, newSizeZ);
-            boxCol.center = new Vector3(boxCol.center.x, newCenterY, boxCol.center.z);
-
-            if (boxCol.sharedMaterial == null || boxCol.sharedMaterial.dynamicFriction > 0.01f)
+            switch (type)
             {
-                var slipMat = new PhysicsMaterial("MM2_ChassisSlip")
-                {
-                    dynamicFriction = 0f,
-                    staticFriction = 0f,
-                    bounciness = 0.05f,
-                    frictionCombine = PhysicsMaterialCombine.Minimum,
-                    bounceCombine = PhysicsMaterialCombine.Minimum
-                };
-                boxCol.sharedMaterial = slipMat;
+                case VehiclePhysicsEngineType.AuthenticMM2:
+                    return new AuthenticMM2PhysicsEngine();
+                case VehiclePhysicsEngineType.Arcade:
+                default:
+                    return new ArcadePhysicsEngine();
             }
         }
 
-        private void ConfigureWheelColliderFromMM2(
-            WheelCollider col,
-            MM2Wheel simWheel,
-            float forwardStiffness,
-            float sidewaysStiffness)
+        private void PopulatePhysicsContext()
         {
-            if (col == null || simWheel == null) return;
+            physicsContext.Transform = transform;
+            physicsContext.Rigidbody = rb;
+            physicsContext.Config = carSimConfig;
 
-            col.wheelDampingRate = 0.4f;
+            physicsContext.WheelColliders[0] = frontLeftCollider;
+            physicsContext.WheelColliders[1] = frontRightCollider;
+            physicsContext.WheelColliders[2] = rearLeftCollider;
+            physicsContext.WheelColliders[3] = rearRightCollider;
 
-            // Give the WheelCollider 26cm of suspension travel so it can swallow 15-22cm street curbs
-            // without bottoming out against the suspension bump-stop.
-            if (col.suspensionDistance < 0.24f || col.suspensionDistance > 0.30f)
+            if (!hasExplicitWheelMounts)
             {
-                col.suspensionDistance = 0.26f;
+                Vector3 suspOffset = new Vector3(0f, 0.04f, 0f);
+                physicsContext.WheelMounts[0] = new VehicleWheelMount(
+                    frontLeftCollider != null ? frontLeftCollider.transform.localPosition - suspOffset : new Vector3(-0.74f, 0.34f, 1.40f),
+                    frontLeftCollider != null ? frontLeftCollider.radius : 0.35f,
+                    carSimConfig.WheelWidthFront);
+                physicsContext.WheelMounts[1] = new VehicleWheelMount(
+                    frontRightCollider != null ? frontRightCollider.transform.localPosition - suspOffset : new Vector3(0.74f, 0.34f, 1.40f),
+                    frontRightCollider != null ? frontRightCollider.radius : 0.35f,
+                    carSimConfig.WheelWidthFront);
+                physicsContext.WheelMounts[2] = new VehicleWheelMount(
+                    rearLeftCollider != null ? rearLeftCollider.transform.localPosition - suspOffset : new Vector3(-0.74f, 0.34f, -1.40f),
+                    rearLeftCollider != null ? rearLeftCollider.radius : 0.35f,
+                    carSimConfig.WheelWidthBack);
+                physicsContext.WheelMounts[3] = new VehicleWheelMount(
+                    rearRightCollider != null ? rearRightCollider.transform.localPosition - suspOffset : new Vector3(0.74f, 0.34f, -1.40f),
+                    rearRightCollider != null ? rearRightCollider.radius : 0.35f,
+                    carSimConfig.WheelWidthBack);
             }
-            JointSpring spring = col.suspensionSpring;
-            spring.spring = Mathf.Clamp(spring.spring, 34000f, 45000f);
-            spring.damper = Mathf.Clamp(spring.damper, 4200f, 6500f);
-            spring.targetPosition = 0.5f;
-            col.suspensionSpring = spring;
 
-            float optSlip = Mathf.Clamp(simWheel.Config.OptimumSlipPercent, 0.10f, 0.25f);
-            float slidingRatio = Mathf.Clamp(simWheel.Config.SlidingFric / Mathf.Max(0.5f, simWheel.Config.StaticFric), 0.75f, 1.0f);
-
-            float weatherMult = GetEffectiveWeatherFriction();
-
-            // Longitudinal friction curve shaped from MM2 OptimumSlipPercent, StaticFric & SlidingFric
-            WheelFrictionCurve fFric = col.forwardFriction;
-            fFric.extremumSlip = optSlip * 2.0f;
-            fFric.extremumValue = 1.20f;
-            fFric.asymptoteSlip = optSlip * 4.5f;
-            fFric.asymptoteValue = 1.20f * slidingRatio;
-            fFric.stiffness = forwardStiffness * weatherMult;
-            col.forwardFriction = fFric;
-
-            // Lateral friction curve shaped from MM2 OptimumSlipPercent, StaticFric & SlidingFric
-            WheelFrictionCurve sFric = col.sidewaysFriction;
-            sFric.extremumSlip = optSlip * 1.35f;
-            sFric.extremumValue = 1.25f;
-            sFric.asymptoteSlip = optSlip * 3.5f;
-            sFric.asymptoteValue = 1.25f * slidingRatio;
-            sFric.stiffness = sidewaysStiffness * weatherMult;
-            col.sidewaysFriction = sFric;
+            physicsContext.VehicleMassKg = vehicleMassKg;
+            physicsContext.MotorTorque = motorTorque;
+            physicsContext.BrakeTorque = brakeTorque;
+            physicsContext.BrakeDecelAssist = brakeDecelAssist;
+            physicsContext.CoastBrakeTorque = coastBrakeTorque;
+            physicsContext.CoastDeceleration = coastDeceleration;
+            physicsContext.CoastLinearDrag = coastLinearDrag;
+            physicsContext.MaxSpeedMph = maxSpeedMph;
+            physicsContext.MaxSteerAngle = maxSteerAngle;
+            physicsContext.HighSpeedSteerReduction = highSpeedSteerReduction;
+            physicsContext.ForwardGripStiffness = forwardGripStiffness;
+            physicsContext.FrontSidewaysGripStiffness = frontSidewaysGripStiffness;
+            physicsContext.RearSidewaysGripStiffness = rearSidewaysGripStiffness;
+            physicsContext.LateralGripAssist = lateralGripAssist;
+            physicsContext.SteerYawAssist = steerYawAssist;
+            physicsContext.HandbrakeDriftStiffness = handbrakeDriftStiffness;
+            physicsContext.HandbrakeDecelAssist = handbrakeDecelAssist;
+            physicsContext.Downforce = downforce;
+            physicsContext.AntiRollForce = antiRollForce;
+            physicsContext.ArcadeCenterOfMassOffset = centerOfMassOffset;
         }
 
         public float GetEffectiveWeatherFriction()
@@ -399,10 +372,10 @@ namespace MM2.Vehicle
 
         public void RefreshWeatherTireGrip()
         {
-            ConfigureWheelColliderFromMM2(frontLeftCollider, simWheels[0], forwardGripStiffness, frontSidewaysGripStiffness);
-            ConfigureWheelColliderFromMM2(frontRightCollider, simWheels[1], forwardGripStiffness, frontSidewaysGripStiffness);
-            ConfigureWheelColliderFromMM2(rearLeftCollider, simWheels[2], forwardGripStiffness, rearSidewaysGripStiffness);
-            ConfigureWheelColliderFromMM2(rearRightCollider, simWheels[3], forwardGripStiffness, rearSidewaysGripStiffness);
+            if (physicsEngine != null)
+            {
+                physicsEngine.RefreshWeatherGrip(GetEffectiveWeatherFriction());
+            }
         }
 
         private void Update()
@@ -414,37 +387,65 @@ namespace MM2.Vehicle
 
         private void FixedUpdate()
         {
-            if (!simInitialized || rb == null || simWheels[0].RestNormalLoad <= 0f)
+            VehiclePhysicsEngineType desiredType = GetConfiguredEngineType();
+            if (!engineInitialized || rb == null || physicsEngine == null || physicsEngine.EngineType != desiredType)
             {
                 ApplyPhysicsAndWheelTune();
             }
 
-            float dt = Time.fixedDeltaTime;
-            currentSpeedMph = rb.linearVelocity.magnitude * 2.23694f;
+            var rm = MM2.UI.MM2RaceManager.Instance;
+            bool isCountdownHold = rm != null && rm.IsCountdownLockActive;
+            bool isWaterSinking = rm != null && rm.IsSinkingInWater;
+            bool isTotaled = VehicleDamage != null && VehicleDamage.IsTotaled;
+            bool isManual = string.Equals(MM2.UI.MM2GameSession.Transmission, "Manual", StringComparison.OrdinalIgnoreCase);
 
-            StepDiscreteSteeringFilter(dt);
-            StepMM2Physics(dt);
-            ApplySteering();
-            ApplyDriveAndBrakes();
-            StepCurbClimbAssist();
-            ApplyCorneringGripAssist();
-            ApplyAntiRollBars();
-            ApplyDownforce();
+            var stepInput = new VehiclePhysicsInput
+            {
+                RawSteer = rawSteerInput,
+                Throttle = currentThrottle,
+                RawThrottle = rawThrottleInput,
+                Handbrake = isHandbrakeActive,
+                IsInputLocked = IsInputLocked,
+                IsCountdownHold = isCountdownHold,
+                IsTotaled = isTotaled,
+                IsWaterSinking = isWaterSinking,
+                ManualTransmission = isManual,
+                ManualShiftUp = pendingShiftUp,
+                ManualShiftDown = pendingShiftDown,
+                Damage01 = VehicleDamage != null ? VehicleDamage.Damage01 : 0f,
+                WeatherFriction = GetEffectiveWeatherFriction()
+            };
+
+            pendingShiftUp = false;
+            pendingShiftDown = false;
+
+            physicsEngine.StepFixed(in stepInput, Time.fixedDeltaTime);
+
+            VehiclePhysicsTelemetry t = physicsEngine.Telemetry;
+            currentSpeedMph = t.SpeedMph;
+            currentSteer = t.FilteredSteer;
+            currentEngineRpm = t.EngineRpm;
+            currentSimGear = t.CurrentGear;
+        }
+
+        private void OnCollisionEnter(Collision collision)
+        {
+            if (physicsEngine != null)
+            {
+                physicsEngine.OnVehicleCollision(collision);
+            }
+        }
+
+        private void OnCollisionStay(Collision collision)
+        {
+            if (physicsEngine != null)
+            {
+                physicsEngine.OnVehicleCollision(collision);
+            }
         }
 
         private void ReadInput()
         {
-            if (IsInputLocked || (VehicleDamage != null && VehicleDamage.IsTotaled))
-            {
-                rawSteerInput = 0f;
-                currentThrottle = 0f;
-                var rm = MM2.UI.MM2RaceManager.Instance;
-                isHandbrakeActive = (VehicleDamage != null && VehicleDamage.IsTotaled) ||
-                                    (rm != null && (rm.IsRaceFinished || rm.IsPlayerTotaled || rm.IsCruiseRepairZoomingIn) && !rm.IsSinkingInWater);
-                UpdateVehicleLights();
-                return;
-            }
-
             float steer = 0f;
             float throttle = 0f;
             bool handbrake = false;
@@ -458,7 +459,12 @@ namespace MM2.Vehicle
                 if (kb.aKey.isPressed || kb.leftArrowKey.isPressed) steer -= 1f;
                 if (kb.dKey.isPressed || kb.rightArrowKey.isPressed) steer += 1f;
                 if (kb.spaceKey.isPressed) handbrake = true;
-                if (kb.lKey.wasPressedThisFrame) SetHeadlights(!headlightsOn);
+                if (!IsInputLocked && (VehicleDamage == null || !VehicleDamage.IsTotaled))
+                {
+                    if (kb.lKey.wasPressedThisFrame) SetHeadlights(!headlightsOn);
+                    if (kb.eKey.wasPressedThisFrame || kb.leftShiftKey.wasPressedThisFrame) pendingShiftUp = true;
+                    if (kb.qKey.wasPressedThisFrame || kb.leftCtrlKey.wasPressedThisFrame) pendingShiftDown = true;
+                }
             }
 
             var gp = Gamepad.current;
@@ -478,236 +484,31 @@ namespace MM2.Vehicle
             steer = Input.GetAxis("Horizontal");
             throttle = Input.GetAxis("Vertical");
             handbrake = Input.GetKey(KeyCode.Space);
-            if (Input.GetKeyDown(KeyCode.L)) SetHeadlights(!headlightsOn);
+            if (!IsInputLocked && (VehicleDamage == null || !VehicleDamage.IsTotaled))
+            {
+                if (Input.GetKeyDown(KeyCode.L)) SetHeadlights(!headlightsOn);
+                if (Input.GetKeyDown(KeyCode.E) || Input.GetKeyDown(KeyCode.LeftShift)) pendingShiftUp = true;
+                if (Input.GetKeyDown(KeyCode.Q) || Input.GetKeyDown(KeyCode.LeftControl)) pendingShiftDown = true;
+            }
 #endif
 
+            rawThrottleInput = Mathf.Clamp(throttle, -1f, 1f);
+
+            if (IsInputLocked || (VehicleDamage != null && VehicleDamage.IsTotaled))
+            {
+                rawSteerInput = 0f;
+                currentThrottle = 0f;
+                var rm = MM2.UI.MM2RaceManager.Instance;
+                isHandbrakeActive = (VehicleDamage != null && VehicleDamage.IsTotaled) ||
+                                    (rm != null && (rm.IsRaceFinished || rm.IsPlayerTotaled || rm.IsCruiseRepairZoomingIn) && !rm.IsSinkingInWater);
+                UpdateVehicleLights();
+                return;
+            }
+
             rawSteerInput = Mathf.Clamp(steer, -1f, 1f);
-            currentThrottle = Mathf.Clamp(throttle, -1f, 1f);
+            currentThrottle = rawThrottleInput;
             isHandbrakeActive = handbrake;
             UpdateVehicleLights();
-        }
-
-        /// <summary>
-        /// Discrete keyboard steering filter:
-        /// 1. Interpolates `DiscreteSteeringDeltaOut`, `DiscreteSteeringDeltaIn`, and `DiscreteSteeringFilter`
-        ///    between `SpeedBaseLow` (5.0 m/s) and `SpeedBaseHi` (44.6 m/s) from `.asNode`.
-        /// 2. Moves linear discrete state `discreteSteerState` at `deltaOut` when turning outward
-        ///    and at `deltaIn` (`5.0 /s`) when releasing or counter-steering.
-        /// 3. Applies the non-linear power filter `sign(s) * pow(|s|, DiscreteSteeringFilter)`
-        ///    so brief arrow-key taps produce small, fine heading adjustments at 70+ mph.
-        /// </summary>
-        private void StepDiscreteSteeringFilter(float dt)
-        {
-            float speedMs = rb != null ? rb.linearVelocity.magnitude : 0f;
-            float speedRange = Mathf.Max(1f, carSimConfig.SpeedBaseHi - carSimConfig.SpeedBaseLow);
-            float tSpeed = Mathf.Clamp01((speedMs - carSimConfig.SpeedBaseLow) / speedRange);
-
-            // Smooth, immediate outward ramp with no initial deadzone (faster when initiating a handbrake turn)
-            float deltaOut = Mathf.Lerp(3.1f, 2.0f, tSpeed);
-            if (isHandbrakeActive) deltaOut *= 1.75f;
-            float deltaIn = Mathf.Max(5.5f, Mathf.Lerp(carSimConfig.DiscreteSteeringDeltaInLo, carSimConfig.DiscreteSteeringDeltaInHi, tSpeed));
-            const float filterExp = 1.05f;
-
-            // Use deltaOut only when |rawSteerInput| >= |discreteSteerState| and same sign
-            bool sameDirection = (rawSteerInput * discreteSteerState) > 0f || Mathf.Abs(discreteSteerState) < 0.001f;
-            bool isTurningOutward = sameDirection && Mathf.Abs(rawSteerInput) >= Mathf.Abs(discreteSteerState) && Mathf.Abs(rawSteerInput) > 0.01f;
-
-            // Give an immediate initial step when starting a turn from center so the first frame responds right away
-            if (isTurningOutward && Mathf.Abs(discreteSteerState) < 0.10f)
-            {
-                discreteSteerState = Mathf.Sign(rawSteerInput) * 0.10f;
-            }
-
-            float rate = isTurningOutward ? deltaOut : deltaIn;
-            discreteSteerState = Mathf.MoveTowards(discreteSteerState, rawSteerInput, rate * dt);
-
-            // Non-linear power filter: sign(s) * pow(|s|, filterExp)
-            float absS = Mathf.Abs(discreteSteerState);
-            currentSteer = (absS > 1e-4f)
-                ? (Mathf.Sign(discreteSteerState) * Mathf.Pow(absS, filterExp))
-                : 0f;
-        }
-
-        /// <summary>
-        /// Calculates the speed-sensitive steering factor (`SSSFactor`) from `SSSThreshold` and `SSSValue`.
-        /// </summary>
-        private float CalcSSSFactor(float speedMs)
-        {
-            if (carSimConfig.SSSThreshold <= 0.001f)
-                return 1.0f;
-
-            if (speedMs < carSimConfig.SSSThreshold)
-            {
-                return 1.0f + (carSimConfig.SSSValue - 1.0f) * (speedMs / carSimConfig.SSSThreshold);
-            }
-            return carSimConfig.SSSValue;
-        }
-
-        /// <summary>
-        /// Steps the vehicle simulation subsystems (wheels, transmission, drivetrain, aerodynamics, and gyro).
-        /// </summary>
-        private void StepMM2Physics(float dt)
-        {
-            if (rb == null) return;
-
-            Vector3 vel = rb.linearVelocity;
-            float forwardSpeed = Vector3.Dot(vel, transform.forward);
-            float absForwardSpeed = Mathf.Abs(forwardSpeed);
-
-            // 1. Compute SSS steering, throttle, brake, and differential handbrake
-            float sssFactor = CalcSSSFactor(absForwardSpeed);
-            float steeredInput = currentSteer * sssFactor;
-
-            bool wantsReverse = (forwardSpeed < -0.6f && currentThrottle < -0.05f) ||
-                                (Mathf.Abs(forwardSpeed) <= 0.6f && currentThrottle < -0.05f);
-            bool wantsBrake = (forwardSpeed > 0.6f && currentThrottle < -0.05f) ||
-                              (forwardSpeed < -0.6f && currentThrottle > 0.05f);
-
-            float engineThrottle = 0f;
-            float pedalBrake = 0f;
-            if (wantsBrake)
-            {
-                pedalBrake = Mathf.Abs(currentThrottle);
-                engineThrottle = 0f;
-            }
-            else if (wantsReverse)
-            {
-                simTrans.SetCurrentGear(0); // Reverse gear
-                engineThrottle = Mathf.Abs(currentThrottle);
-            }
-            else
-            {
-                if (simTrans.CurrentGear <= 1 && (forwardSpeed >= -0.25f || currentThrottle > 0.05f))
-                {
-                    simTrans.SetCurrentGear(2); // 1st forward gear
-                }
-                engineThrottle = Mathf.Max(0f, currentThrottle);
-            }
-
-            float rawHandbrake = isHandbrakeActive ? 1.0f : 0f;
-            float frontHandbrake = rawHandbrake < 0f ? -rawHandbrake : 0f;
-            float rearHandbrake = Mathf.Max(0f, rawHandbrake);
-
-            // Standing burnout check
-            float rearBrake = pedalBrake;
-            if (pedalBrake > 0.95f && engineThrottle > 0.95f && absForwardSpeed < 1.0f)
-            {
-                rearBrake = 0f;
-            }
-
-            // Differential rear handbrake multipliers when steering
-            float rlHandbrakeScale = (currentSteer <= 0f) ? (1.0f - currentSteer) : 1.0f;
-            float rrHandbrakeScale = (currentSteer > 0f) ? (1.0f + currentSteer) : 1.0f;
-
-            simWheels[0].SetInputs(steeredInput, pedalBrake, frontHandbrake);
-            simWheels[1].SetInputs(steeredInput, pedalBrake, frontHandbrake);
-            simWheels[2].SetInputs(-steeredInput, rearBrake, rearHandbrake * rlHandbrakeScale);
-            simWheels[3].SetInputs(-steeredInput, rearBrake, rearHandbrake * rrHandbrakeScale);
-
-            // 2. Step wheel contact queries & tire forces
-            WheelCollider[] cols = { frontLeftCollider, frontRightCollider, rearLeftCollider, rearRightCollider };
-            int groundedCount = 0;
-
-            for (int i = 0; i < 4; i++)
-            {
-                WheelCollider col = cols[i];
-                MM2Wheel sw = simWheels[i];
-                if (col == null)
-                {
-                    sw.IsGrounded = false;
-                    continue;
-                }
-
-                if (col.GetGroundHit(out WheelHit hit))
-                {
-                    sw.IsGrounded = true;
-                    groundedCount++;
-
-                    // Use MM2's 19.6 m/s^2 normal load blended with clamped live suspension weight transfer
-                    float liveForce = Mathf.Clamp(hit.force * (MM2Wheel.GravityMagnitude / 9.81f), 0f, sw.RestNormalLoad * 2.5f);
-                    float normalLoad = Mathf.Lerp(sw.RestNormalLoad, liveForce, 0.35f);
-
-                    Vector3 hubWorldPos = col.transform.position;
-                    Vector3 hubVel = rb.GetPointVelocity(hubWorldPos);
-                    Quaternion steerRot = Quaternion.AngleAxis(sw.SteerAngleRad * Mathf.Rad2Deg, transform.up);
-                    Vector3 wheelRightWorld = steerRot * transform.right;
-
-                    sw.ComputeTireForce(
-                        hubVel,
-                        hit.normal,
-                        wheelRightWorld,
-                        normalLoad,
-                        carSimConfig.CarFrictionHandling,
-                        dt);
-                }
-                else
-                {
-                    sw.IsGrounded = false;
-                    sw.ComputeTireForce(Vector3.zero, Vector3.up, transform.right, 0f, 1f, dt);
-                }
-            }
-
-            // 3. Step transmission & drivetrain
-            // Keep axle angular velocity anchored to road speed when grounded so RPM and gear shifts track true road speed
-            float driveRadius = Mathf.Max(0.2f, (carSimConfig.DrivetrainType == 1) ? simWheels[0].Radius : simWheels[2].Radius);
-            float roadWheelAngVel = forwardSpeed / driveRadius;
-            if (groundedCount > 0)
-            {
-                poweredDrivetrain.AxleAngVel = roadWheelAngVel;
-                freeDrivetrain.AxleAngVel = roadWheelAngVel;
-            }
-
-            simTrans.Update(currentSpeedMph, engineThrottle, groundedCount, dt);
-            poweredDrivetrain.Update(simEngine, simTrans, engineThrottle, dt);
-            freeDrivetrain.Update(null, null, 0f, dt);
-
-            if (groundedCount > 0)
-            {
-                float gearRatio = Mathf.Abs(simTrans.GetCurrentGearRatio());
-                if (gearRatio > 0.001f)
-                {
-                    float roadRps = Mathf.Abs(roadWheelAngVel) * gearRatio;
-                    simEngine.CurrentRPM = Mathf.Clamp(roadRps * 9.549296f, simEngine.IdleRPM, simEngine.MaxRPM);
-                    simEngine.CurrentRPS = simEngine.CurrentRPM * 0.104719758f;
-                }
-            }
-
-            currentEngineRpm = simEngine.CurrentRPM;
-            currentSimGear = simTrans.CurrentGear;
-
-            // 4. Step aerodynamics: Body-space rotational damping & aerodynamic drag/downforce
-            MM2Aero.ComputeAeroForcesAndTorques(
-                carSimConfig,
-                transform,
-                vel,
-                rb.angularVelocity,
-                out Vector3 aeroForce,
-                out Vector3 aeroAngularAccel);
-
-            if (aeroForce.sqrMagnitude > 0.01f)
-            {
-                rb.AddForce(aeroForce, ForceMode.Force);
-            }
-            if (aeroAngularAccel.sqrMagnitude > 0.001f)
-            {
-                rb.AddTorque(aeroAngularAccel * 0.25f, ForceMode.Acceleration);
-            }
-
-            // 5. Step gyro: Drift yaw assist, Spin180/Reverse180, Pitch/Roll leveling
-            Vector3 gyroAngularAccel = MM2Gyro.ComputeGyroTorque(
-                carSimConfig,
-                transform,
-                steeredInput,
-                currentSteer,
-                pedalBrake,
-                isHandbrakeActive,
-                roadWheelAngVel,
-                groundedCount);
-
-            if (gyroAngularAccel.sqrMagnitude > 0.001f)
-            {
-                rb.AddTorque(gyroAngularAccel, ForceMode.Acceleration);
-            }
         }
 
         public void SetHeadlights(bool enabled)
@@ -823,695 +624,32 @@ namespace MM2.Vehicle
             }
         }
 
-        private void ApplySteering()
-        {
-            if (frontLeftCollider == null || frontRightCollider == null) return;
-
-            // Instantaneous smooth cornering slide factor based on current steering angle and speed,
-            // plus a gentle progressive build in the latter half of sustained full-lock turns.
-            float speedFactor = Mathf.Clamp01((currentSpeedMph - 16f) / 28f);
-            float steerSlide = Mathf.SmoothStep(0.35f, 0.95f, Mathf.Abs(currentSteer)) * speedFactor;
-
-            if (Mathf.Abs(currentSteer) > 0.72f && currentSpeedMph > 16f && (rawSteerInput * currentSteer) > 0f)
-            {
-                sustainedTurnDrift = Mathf.MoveTowards(sustainedTurnDrift, speedFactor, Time.fixedDeltaTime * 1.15f);
-            }
-            else
-            {
-                sustainedTurnDrift = Mathf.MoveTowards(sustainedTurnDrift, 0f, Time.fixedDeltaTime * 2.8f);
-            }
-
-            if (isHandbrakeActive && Mathf.Abs(currentSteer) > 0.20f && currentSpeedMph > 10f)
-            {
-                fullLockDriftFactor = 1.0f;
-            }
-            else
-            {
-                fullLockDriftFactor = Mathf.Clamp01(steerSlide * 0.70f + sustainedTurnDrift * 0.30f);
-            }
-
-            // Smooth single-curve speed reduction (never jumps or switches modes mid-turn)
-            float speedMs = currentSpeedMph * 0.44704f;
-            float steerReduction = Mathf.Max(
-                highSpeedSteerReduction,
-                1.0f / (1.0f + 0.036f * Mathf.Max(0f, speedMs - 10.0f)));
-            if (isHandbrakeActive)
-            {
-                steerReduction = Mathf.Max(steerReduction, 0.80f);
-            }
-
-            float flAckermannDeg = simWheels[0].SteerAngleRad * Mathf.Rad2Deg * steerReduction;
-            float frAckermannDeg = simWheels[1].SteerAngleRad * Mathf.Rad2Deg * steerReduction;
-
-            frontLeftCollider.steerAngle = Mathf.Clamp(flAckermannDeg, -maxSteerAngle, maxSteerAngle);
-            frontRightCollider.steerAngle = Mathf.Clamp(frAckermannDeg, -maxSteerAngle, maxSteerAngle);
-        }
-
-        private void ApplyDriveAndBrakes()
-        {
-            if (rearLeftCollider == null || rearRightCollider == null) return;
-
-            int groundedWheels = CountGroundedWheels();
-            bool isGrounded = groundedWheels >= 1;
-            Vector3 vel = rb.linearVelocity;
-            Vector3 horizVel = new Vector3(vel.x, 0f, vel.z);
-            float horizSpeed = horizVel.magnitude;
-
-            // Incorporate MM2Engine torque curve multiplier with motorTorque
-            float engineCurveBoost = 1.0f;
-            if (simEngine.MaxTorque > 10f)
-            {
-                float fullTorqueAtRpm = simEngine.CalcTorqueAtFullThrottle(simEngine.CurrentRPM);
-                engineCurveBoost = Mathf.Clamp(fullTorqueAtRpm / simEngine.MaxTorque, 0.85f, 1.35f);
-            }
-
-            float effectiveTorque = (currentSpeedMph < maxSpeedMph)
-                ? (currentThrottle * motorTorque * engineCurveBoost)
-                : 0f;
-
-            if (isHandbrakeActive)
-            {
-                // Lock rear wheels using MM2 HandbrakeCoef while keeping front wheels unbraked when steering
-                // so the vehicle pivots cleanly for 90-degree slides, 180-degree forward flicks, and reverse J-turns.
-                SetDriveTorque(0f);
-
-                bool isSteeringHandbrake = Mathf.Abs(rawSteerInput) > 0.10f && horizSpeed > 1.2f;
-                bool isReverseSpin = handbrakeEntryMoveSign < 0f || (handbrakeEntryMoveSign == 0f && Vector3.Dot(vel, transform.forward) < -0.8f);
-                Vector3 fwdHoriz = new Vector3(transform.forward.x, 0f, transform.forward.z).normalized;
-                float spunDeg = handbrakeEntryForward.sqrMagnitude > 0.5f ? Vector3.Angle(handbrakeEntryForward, fwdHoriz) : 0f;
-
-                // In a reverse J-turn (or past 60 degrees of a forward 180 flick), release wheel lock so longitudinal travel isn't braked dead
-                float rearHbBrake = (isSteeringHandbrake && (isReverseSpin || spunDeg > 60f))
-                    ? 0f
-                    : Mathf.Max(brakeTorque * 1.5f, simWheels[2].CurrentBrakeTorque);
-                rearLeftCollider.brakeTorque = rearHbBrake;
-                rearRightCollider.brakeTorque = rearHbBrake;
-
-                float frontHbBrake = isSteeringHandbrake ? 0f : (brakeTorque * 0.35f);
-                if (frontLeftCollider != null) frontLeftCollider.brakeTorque = frontHbBrake;
-                if (frontRightCollider != null) frontRightCollider.brakeTorque = frontHbBrake;
-
-                if (isSteeringHandbrake)
-                {
-                    SetRearWheelStiffness(0.18f);
-                    if (isReverseSpin)
-                    {
-                        // Reduce front lateral grip during reverse J-turns so the trailing front axle whips around freely
-                        SetFrontWheelStiffness(0.20f);
-                    }
-                    else
-                    {
-                        float frontSpinStiff = Mathf.Lerp(frontSidewaysGripStiffness, 0.20f, Mathf.InverseLerp(25f, 65f, spunDeg));
-                        SetFrontWheelStiffness(frontSpinStiff);
-                    }
-                }
-                else
-                {
-                    SetRearWheelStiffness(handbrakeDriftStiffness);
-                    SetFrontWheelStiffness(frontSidewaysGripStiffness);
-                }
-
-                if (isGrounded && horizSpeed > 0.25f)
-                {
-                    if (!isSteeringHandbrake)
-                    {
-                        Vector3 decelDir = -horizVel.normalized;
-                        rb.AddForce(decelDir * handbrakeDecelAssist, ForceMode.Acceleration);
-                    }
-                }
-                else if (isGrounded && horizSpeed <= 0.25f)
-                {
-                    rb.linearVelocity = new Vector3(0f, vel.y, 0f);
-                }
-            }
-            else
-            {
-                // Normal Driving, Smooth Cornering Slide, Braking & Off-Throttle Speed Decay
-                float dynamicRearStiff = Mathf.Lerp(rearSidewaysGripStiffness, rearSidewaysGripStiffness * 0.50f, fullLockDriftFactor);
-                SetRearWheelStiffness(dynamicRearStiff);
-                SetFrontWheelStiffness(frontSidewaysGripStiffness);
-
-                float forwardSpeed = Vector3.Dot(vel, transform.forward);
-                bool hasThrottleInput = Mathf.Abs(currentThrottle) > 0.05f;
-                bool isBraking = (forwardSpeed > 0.8f && currentThrottle < -0.05f) ||
-                                 (forwardSpeed < -0.8f && currentThrottle > 0.05f);
-
-                if (isBraking)
-                {
-                    // Full 4-wheel braking using MM2Wheel MaxBrakeTorque (19.6 m/s^2 load * StaticFric * BrakeCoef)
-                    SetDriveTorque(0f);
-
-                    float flBrake = Mathf.Max(brakeTorque * 1.1f, simWheels[0].CurrentBrakeTorque);
-                    float frBrake = Mathf.Max(brakeTorque * 1.1f, simWheels[1].CurrentBrakeTorque);
-                    float rlBrake = Mathf.Max(brakeTorque * 0.95f, simWheels[2].CurrentBrakeTorque);
-                    float rrBrake = Mathf.Max(brakeTorque * 0.95f, simWheels[3].CurrentBrakeTorque);
-
-                    if (frontLeftCollider != null) frontLeftCollider.brakeTorque = flBrake;
-                    if (frontRightCollider != null) frontRightCollider.brakeTorque = frBrake;
-                    rearLeftCollider.brakeTorque = rlBrake;
-                    rearRightCollider.brakeTorque = rrBrake;
-
-                    // Compute 2G normal-load braking deceleration capacity:
-                    // Decel = 19.6 * avgStaticFric * avgBrakeCoef * BrakeDynamicCoef * WeatherFriction
-                    float avgStaticFric = 0.5f * (carSimConfig.WheelFront.StaticFric + carSimConfig.WheelBack.StaticFric);
-                    float avgBrakeCoef = 0.5f * (carSimConfig.WheelFront.BrakeCoef + carSimConfig.WheelBack.BrakeCoef);
-                    float mm2BrakeDecel = MM2Wheel.GravityMagnitude * avgStaticFric * avgBrakeCoef * carSimConfig.DrivetrainBrakeDynamicCoef * 0.72f;
-                    float targetBrakeDecel = Mathf.Max(brakeDecelAssist, mm2BrakeDecel) * GetEffectiveWeatherFriction();
-
-                    if (isGrounded && horizSpeed > 0.4f)
-                    {
-                        Vector3 brakeDir = -horizVel.normalized;
-                        rb.AddForce(brakeDir * targetBrakeDecel, ForceMode.Acceleration);
-                    }
-                    else if (isGrounded && horizSpeed <= 0.4f)
-                    {
-                        rb.linearVelocity = new Vector3(0f, vel.y, 0f);
-                    }
-                }
-                else if (!hasThrottleInput)
-                {
-                    // Off-throttle engine braking & tire drag (TireDragCoefLong):
-                    // Decays speed briskly so the car comes to a halt within a few seconds at low/medium speeds.
-                    SetDriveTorque(0f);
-
-                    float engineZeroTorque = Mathf.Abs(simEngine.CalcTorqueAtZeroThrottle(simEngine.CurrentRPM));
-                    float gearRatio = Mathf.Abs(simTrans.GetCurrentGearRatio());
-                    float simEngineBrakeTorque = engineZeroTorque * gearRatio * 0.5f;
-                    float appliedCoastTorque = Mathf.Max(coastBrakeTorque, simEngineBrakeTorque);
-
-                    if (frontLeftCollider != null) frontLeftCollider.brakeTorque = appliedCoastTorque;
-                    if (frontRightCollider != null) frontRightCollider.brakeTorque = appliedCoastTorque;
-                    rearLeftCollider.brakeTorque = appliedCoastTorque;
-                    rearRightCollider.brakeTorque = appliedCoastTorque;
-
-                    if (isGrounded)
-                    {
-                        if (horizSpeed > 0.35f)
-                        {
-                            float engineBrakeDecel = (simEngineBrakeTorque / Mathf.Max(0.2f, simWheels[2].Radius)) / Mathf.Max(500f, vehicleMassKg);
-                            float totalCoastDecel = Mathf.Max(coastDeceleration, engineBrakeDecel) + (horizSpeed * coastLinearDrag);
-                            float maxStepDecel = horizSpeed / Time.fixedDeltaTime;
-                            float appliedDecel = Mathf.Min(totalCoastDecel, maxStepDecel);
-                            rb.AddForce(-horizVel.normalized * appliedDecel, ForceMode.Acceleration);
-                        }
-                        else
-                        {
-                            // Snap cleanly to a stop at very low speed when off the gas
-                            rb.linearVelocity = new Vector3(0f, vel.y, 0f);
-                        }
-                    }
-                }
-                else
-                {
-                    // Accelerating forward or in reverse using
-                    // engine torque, gear ratio, coupled rotational inertia (Engine + Drivetrain + Freetrain),
-                    // and quadratic tire rolling drag (MM2Drivetrain.ComputeStepDriveAcceleration).
-                    if (frontLeftCollider != null) frontLeftCollider.brakeTorque = 0f;
-                    if (frontRightCollider != null) frontRightCollider.brakeTorque = 0f;
-                    rearLeftCollider.brakeTorque = 0f;
-                    rearRightCollider.brakeTorque = 0f;
-
-                    float driveRadius = Mathf.Max(0.2f, (carSimConfig.DrivetrainType == 1) ? simWheels[0].Radius : simWheels[2].Radius);
-                    float wheelAngSpeed = Mathf.Abs(forwardSpeed) / driveRadius;
-
-                    // Cancel the 4 WheelColliders' internal wheelDampingRate (4 * 0.4 * w = 1.6 * w)
-                    // so PhysX wheels roll smoothly without adding uncalibrated thrust.
-                    float dampingCancelTorque = Mathf.Sign(currentThrottle) * Mathf.Max(25f, 0.8f * wheelAngSpeed);
-                    SetDriveTorque(dampingCancelTorque);
-
-                    // Allow drive acceleration if any wheel is grounded, OR when briefly cresting a level/downhill street crest
-                    // (never while rising off an upward jump ramp).
-                    bool canApplyDrive = isGrounded || (vel.y < 1.2f && transform.forward.y < 0.08f && Mathf.Abs(vel.y) < 3.5f);
-                    if (canApplyDrive)
-                    {
-                        float tractionScale = isGrounded ? 1.0f : 0.55f;
-                        // Apply slight engine power degradation when heavily damaged (> 70% damage)
-                        if (VehicleDamage != null && VehicleDamage.Damage01 > 0.70f)
-                        {
-                            float dmgLoss = Mathf.InverseLerp(0.70f, 1.0f, VehicleDamage.Damage01);
-                            tractionScale *= Mathf.Lerp(1.0f, 0.78f, dmgLoss);
-                        }
-
-                        float driveAccel = MM2Drivetrain.ComputeStepDriveAcceleration(
-                            carSimConfig,
-                            simEngine,
-                            simTrans,
-                            forwardSpeed,
-                            Mathf.Abs(currentThrottle),
-                            driveRadius) * tractionScale;
-
-                        // Compensate for 19.62 m/s^2 normal-load gravity on downhill runs and keep high-gear torque strong on uphill rises
-                        if (isGrounded && currentThrottle > 0.05f)
-                        {
-                            float pitchSlope = transform.forward.y;
-                            if (pitchSlope < -0.02f)
-                            {
-                                driveAccel += (-pitchSlope) * 3.5f;
-                            }
-                            else if (pitchSlope > 0.015f)
-                            {
-                                driveAccel += pitchSlope * 4.5f;
-                            }
-                        }
-
-                        float maxReverseMph = Mathf.Max(
-                            34f,
-                            simTrans.ReverseMph * Mathf.Clamp(simEngine.MaxRPM / Mathf.Max(1000f, simEngine.OptRPM), 1.25f, 1.55f)
-                        );
-                        if (currentThrottle > 0f && currentSpeedMph >= maxSpeedMph)
-                        {
-                            driveAccel = Mathf.Min(0f, driveAccel);
-                        }
-                        else if (currentThrottle < 0f && currentSpeedMph >= maxReverseMph)
-                        {
-                            driveAccel = Mathf.Max(0f, driveAccel);
-                        }
-
-                        Vector3 driveDir = transform.forward;
-                        float maxUpwardDriveY = isGrounded ? 0.22f : 0.0f;
-                        driveDir.y = Mathf.Clamp(driveDir.y, -0.35f, maxUpwardDriveY);
-                        if (driveDir.sqrMagnitude > 0.001f)
-                        {
-                            driveDir.Normalize();
-                            rb.AddForce(driveDir * driveAccel, ForceMode.Acceleration);
-                        }
-                    }
-                }
-            }
-        }
-
-        /// <summary>
-        /// Helps raycast-based WheelColliders roll smoothly up and over 10-32cm street curbs at any angle or speed:
-        /// 1. Casts a short low probe near the bottom of each tire along the travel/drive direction.
-        /// 2. If a low step is hit while the space 36cm above the tire bottom is clear (curb/sidewalk, not a wall),
-        ///    applies a smooth upward+forward wheel climb assist so the tire steps onto the curb effortlessly.
-        /// </summary>
-        private void StepCurbClimbAssist()
-        {
-            if (rb == null) return;
-
-            Vector3 vel = rb.linearVelocity;
-            Vector3 horizVel = new Vector3(vel.x, 0f, vel.z);
-            float horizSpeed = horizVel.magnitude;
-            bool hasThrottle = Mathf.Abs(currentThrottle) > 0.05f;
-
-            if (!hasThrottle && horizSpeed < 0.8f) return;
-
-            Vector3 moveDir;
-            if (horizSpeed > 1.2f)
-            {
-                moveDir = horizVel / horizSpeed;
-            }
-            else
-            {
-                moveDir = (currentThrottle >= 0f) ? transform.forward : -transform.forward;
-                moveDir.y = 0f;
-                if (moveDir.sqrMagnitude < 0.001f) return;
-                moveDir.Normalize();
-            }
-
-            WheelCollider[] cols = { frontLeftCollider, frontRightCollider, rearLeftCollider, rearRightCollider };
-            int curbHits = 0;
-
-            for (int i = 0; i < 4; i++)
-            {
-                WheelCollider col = cols[i];
-                if (col == null) continue;
-
-                float radius = Mathf.Max(0.22f, col.radius);
-                Vector3 hubPos = col.transform.position;
-                Vector3 tireBottom = hubPos - transform.up * radius;
-
-                Vector3 lowOrigin = tireBottom + Vector3.up * 0.09f;
-                Vector3 highOrigin = tireBottom + Vector3.up * 0.36f;
-                float probeDist = radius + 0.28f;
-
-                if (Physics.Raycast(lowOrigin, moveDir, out RaycastHit lowHit, probeDist, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
-                {
-                    if (lowHit.transform.root == transform.root) continue;
-
-                    // Only treat as a climbable street curb if the face is near-vertical (normal.y < 0.45, not a jump ramp)
-                    // and the space 36cm up is clear (not a building/wall)
-                    bool highBlocked = Physics.Raycast(highOrigin, moveDir, probeDist + 0.08f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
-                    if (!highBlocked && lowHit.normal.y < 0.45f)
-                    {
-                        curbHits++;
-                        // Smoothly lift this corner of the suspension up onto the curb top
-                        if (vel.y < 2.2f)
-                        {
-                            rb.AddForceAtPosition(Vector3.up * (vehicleMassKg * 2.8f), hubPos, ForceMode.Force);
-                        }
-                    }
-                }
-            }
-
-            if (curbHits > 0 && hasThrottle && horizSpeed < 12f)
-            {
-                rb.AddForce(moveDir * 3.2f, ForceMode.Acceleration);
-            }
-        }
-
-        private void SetDriveTorque(float torque)
-        {
-            if (carSimConfig.DrivetrainType == 1)
-            {
-                // FWD
-                if (frontLeftCollider != null) frontLeftCollider.motorTorque = torque;
-                if (frontRightCollider != null) frontRightCollider.motorTorque = torque;
-                if (rearLeftCollider != null) rearLeftCollider.motorTorque = 0f;
-                if (rearRightCollider != null) rearRightCollider.motorTorque = 0f;
-            }
-            else if (carSimConfig.DrivetrainType == 2)
-            {
-                // AWD
-                float halfTorque = torque * 0.55f;
-                if (frontLeftCollider != null) frontLeftCollider.motorTorque = halfTorque;
-                if (frontRightCollider != null) frontRightCollider.motorTorque = halfTorque;
-                if (rearLeftCollider != null) rearLeftCollider.motorTorque = halfTorque;
-                if (rearRightCollider != null) rearRightCollider.motorTorque = halfTorque;
-            }
-            else
-            {
-                // RWD
-                if (frontLeftCollider != null) frontLeftCollider.motorTorque = 0f;
-                if (frontRightCollider != null) frontRightCollider.motorTorque = 0f;
-                if (rearLeftCollider != null) rearLeftCollider.motorTorque = torque;
-                if (rearRightCollider != null) rearRightCollider.motorTorque = torque;
-            }
-        }
-
-        private void ApplyCorneringGripAssist()
-        {
-            if (!isHandbrakeActive)
-            {
-                handbrakeEntryMoveSign = 0f;
-                handbrakeSpinSign = 0f;
-                handbrakeEntryForward = Vector3.zero;
-            }
-
-            int groundedCount = CountGroundedWheels();
-            if (groundedCount < 2) return;
-
-            Vector3 vel = rb.linearVelocity;
-            Vector3 horizVel = new Vector3(vel.x, 0f, vel.z);
-            float horizSpeed = horizVel.magnitude;
-            if (horizSpeed < 0.5f)
-            {
-                handbrakeEntryMoveSign = 0f;
-                handbrakeSpinSign = 0f;
-                handbrakeEntryForward = Vector3.zero;
-                return;
-            }
-
-            Vector3 fwd = transform.forward;
-            fwd.y = 0f;
-            if (fwd.sqrMagnitude < 0.001f) return;
-            fwd.Normalize();
-
-            Vector3 right = transform.right;
-            right.y = 0f;
-            right.Normalize();
-
-            float forwardVel = Vector3.Dot(horizVel, fwd);
-            float lateralVel = Vector3.Dot(horizVel, right);
-
-            // Scale lateral grip assist by StaticFric and WeatherFriction
-            float fricScale = Mathf.Clamp((carSimConfig.WheelFront.StaticFric + carSimConfig.WheelBack.StaticFric) / 6.0f, 0.85f, 1.25f) *
-                              GetEffectiveWeatherFriction();
-
-            // 1. Gentle Lateral Tire Damping (no direct velocity rotation so the car never feels "on rails"):
-            // Relaxes smoothly as steering angle increases at speed so the rear tires can naturally step out into a slide.
-            bool isSteeringHb = isHandbrakeActive && Mathf.Abs(rawSteerInput) > 0.08f && horizSpeed > 1.2f;
-            float baseGrip = isHandbrakeActive
-                ? (isSteeringHb ? (lateralGripAssist * 0.03f) : (lateralGripAssist * 0.15f))
-                : Mathf.Lerp(lateralGripAssist, lateralGripAssist * 0.18f, fullLockDriftFactor);
-            float gripRate = baseGrip * fricScale;
-            float maxLatCorrection = Mathf.Abs(lateralVel) / Time.fixedDeltaTime;
-            float latAccel = Mathf.Clamp(-lateralVel * gripRate, -maxLatCorrection, maxLatCorrection);
-            rb.AddForce(right * latAccel, ForceMode.Acceleration);
-
-            // 2. Natural Tire Scrubbing Drag & Self-Aligning Yaw Balance:
-            // When sliding sideways in a hard turn, lateral tire scrub slows the vehicle naturally without forcing velocity onto rails.
-            float absLatVel = Mathf.Abs(lateralVel);
-            if (!isHandbrakeActive && absLatVel > 1.5f && horizSpeed > 4.0f)
-            {
-                float scrubDecel = Mathf.Clamp((absLatVel - 1.5f) * 0.35f, 0f, 4.5f) * fricScale;
-                rb.AddForce((-horizVel / horizSpeed) * scrubDecel, ForceMode.Acceleration);
-            }
-
-            float absSteer = Mathf.Abs(currentSteer);
-            if (isHandbrakeActive && horizSpeed > 1.2f)
-            {
-                // Latch entry travel direction (+1 forward, -1 reverse) and entry heading when handbrake spin begins
-                // so the yaw direction never flips mid-spin when crossing 90 degrees during a 180-degree flick or reverse J-turn.
-                if (handbrakeEntryMoveSign == 0f)
-                {
-                    handbrakeEntryMoveSign = (forwardVel < -0.8f) ? -1f : 1f;
-                    handbrakeEntryForward = fwd;
-                    handbrakeSpinSign = (Mathf.Abs(rawSteerInput) > 0.08f)
-                        ? (Mathf.Sign(rawSteerInput) * handbrakeEntryMoveSign)
-                        : 0f;
-                }
-
-                float spunAngleDeg = (handbrakeEntryForward.sqrMagnitude > 0.5f)
-                    ? Vector3.Angle(handbrakeEntryForward, fwd)
-                    : 0f;
-
-                if (Mathf.Abs(rawSteerInput) > 0.08f && (handbrakeSpinSign == 0f || spunAngleDeg < 55f))
-                {
-                    handbrakeSpinSign = Mathf.Sign(rawSteerInput) * handbrakeEntryMoveSign;
-                }
-
-                // Handbrake Turn (90-degree slide, full 180-degree forward flick, and 180-degree reverse J-turn):
-                // 1. Whip the vehicle around briskly while steering is held, tapering smoothly as it reaches 180 degrees.
-                float currentYawRad = Vector3.Dot(rb.angularVelocity, Vector3.up);
-                if (Mathf.Abs(rawSteerInput) > 0.08f && handbrakeSpinSign != 0f)
-                {
-                    bool isReverseJTurn = handbrakeEntryMoveSign < 0f;
-                    float speedYawScale = isReverseJTurn
-                        ? Mathf.Clamp01((horizSpeed - 1.0f) / 5.0f)
-                        : Mathf.Clamp01((horizSpeed - 0.8f) / 4.2f);
-                    float maxSpinYawRad = isReverseJTurn
-                        ? Mathf.Lerp(2.90f, 3.85f, absSteer)
-                        : Mathf.Lerp(2.75f, 3.70f, absSteer);
-
-                    // Smoothly arrest rotation as the spin completes 180 degrees from the entry heading
-                    float spinCompletionFactor = 1.0f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(152f, 178f, spunAngleDeg));
-                    float targetHbYawRad = handbrakeSpinSign * maxSpinYawRad * speedYawScale * spinCompletionFactor;
-                    float hbYawGain = isReverseJTurn ? 14.0f : 13.5f;
-                    float maxHbYawAccel = isReverseJTurn ? 18.0f : 17.5f;
-                    float hbYawAccel = Mathf.Clamp((targetHbYawRad - currentYawRad) * hbYawGain, -maxHbYawAccel, maxHbYawAccel);
-                    rb.AddTorque(Vector3.up * hbYawAccel, ForceMode.Acceleration);
-                }
-                else
-                {
-                    rb.AddTorque(Vector3.up * (-currentYawRad * 7.5f), ForceMode.Acceleration);
-                }
-
-                // 2. Manage linear velocity across 90-degree turns, 180-degree forward flicks, and reverse J-turns:
-                float slideRatio = Mathf.Clamp01(absLatVel / Mathf.Max(2.0f, horizSpeed));
-                if (handbrakeEntryMoveSign < 0f)
-                {
-                    // Reverse J-Turn: keep linear drag very light so travel momentum along the street is preserved
-                    float revDrag = 2.0f * fricScale;
-                    rb.AddForce((-horizVel / horizSpeed) * revDrag, ForceMode.Acceleration);
-
-                    // Once the nose has swung past 105 degrees to face the travel direction, align velocity forward and shift to 1st gear
-                    if (spunAngleDeg > 105f)
-                    {
-                        if (simTrans.CurrentGear <= 1)
-                        {
-                            simTrans.SetCurrentGear(2);
-                        }
-                        if (absLatVel > 0.8f)
-                        {
-                            rb.AddForce(right * (-lateralVel * 2.5f * fricScale), ForceMode.Acceleration);
-                        }
-                        float targetExitForwardMs = Mathf.Min(11.5f, horizSpeed * 0.88f);
-                        if (forwardVel < targetExitForwardMs)
-                        {
-                            float forwardRedirect = Mathf.Clamp((targetExitForwardMs - forwardVel) * 3.0f, 0f, absLatVel * 1.1f + 3.5f) * fricScale;
-                            rb.AddForce(fwd * forwardRedirect, ForceMode.Acceleration);
-                        }
-                    }
-                }
-                else
-                {
-                    // Forward Handbrake Turn / 180-Degree Flick:
-                    // Moderate broadside drag so the car retains enough speed to complete a full 180-degree spin when held
-                    float broadsideDrag = Mathf.Lerp(3.2f, 6.8f, slideRatio) * fricScale;
-                    rb.AddForce((-horizVel / horizSpeed) * broadsideDrag, ForceMode.Acceleration);
-
-                    if (spunAngleDeg < 80f)
-                    {
-                        if (absLatVel > 1.5f)
-                        {
-                            float extraLatScrub = -lateralVel * 0.85f * fricScale;
-                            rb.AddForce(right * extraLatScrub, ForceMode.Acceleration);
-                        }
-
-                        if (Mathf.Abs(rawSteerInput) > 0.08f && absLatVel > 2.2f && forwardVel > 0f)
-                        {
-                            float targetExitForwardMs = Mathf.Min(9.8f, horizSpeed * 0.75f);
-                            if (forwardVel < targetExitForwardMs)
-                            {
-                                float forwardRedirect = Mathf.Clamp((targetExitForwardMs - forwardVel) * 1.8f, 0f, absLatVel * 0.75f) * fricScale;
-                                rb.AddForce(fwd * forwardRedirect, ForceMode.Acceleration);
-                            }
-                        }
-                    }
-                }
-            }
-            else
-            {
-                handbrakeEntryMoveSign = 0f;
-                handbrakeSpinSign = 0f;
-                handbrakeEntryForward = Vector3.zero;
-
-                if (!isHandbrakeActive && horizSpeed > 2.0f)
-                {
-                    float moveSign = (forwardVel >= -0.5f) ? 1f : -1f;
-                    Vector3 targetDir = fwd * moveSign;
-                    float signedSlipDeg = Vector3.SignedAngle(horizVel, targetDir, Vector3.up);
-
-                    // Smooth, continuous turn-in yaw assist right from the start of steering input,
-                    // building slightly more oversteer rotation in the latter half of sustained full-lock turns.
-                    if (absSteer > 0.02f)
-                    {
-                        float speedAtten = 1.0f / (1.0f + 0.025f * Mathf.Max(0f, horizSpeed - 12.0f));
-                        float lateTurnOversteer = 1.0f + 0.45f * fullLockDriftFactor;
-                        float turnYawAccel = currentSteer * moveSign * steerYawAssist * fricScale * speedAtten * lateTurnOversteer;
-                        rb.AddTorque(Vector3.up * turnYawAccel, ForceMode.Acceleration);
-                    }
-
-                    // Self-aligning restoring torque if slip angle exceeds ~32 degrees so powerslides stay controllable
-                    if (Mathf.Abs(signedSlipDeg) > 32f && moveSign > 0f)
-                    {
-                        float excessSlipDeg = signedSlipDeg - Mathf.Sign(signedSlipDeg) * 32f;
-                        float restoreYawAccel = Mathf.Clamp(-excessSlipDeg * 0.065f, -2.8f, 2.8f);
-                        rb.AddTorque(Vector3.up * restoreYawAccel, ForceMode.Acceleration);
-                    }
-                }
-            }
-        }
-
-        private int CountGroundedWheels()
-        {
-            int count = 0;
-            if (frontLeftCollider != null && frontLeftCollider.isGrounded) count++;
-            if (frontRightCollider != null && frontRightCollider.isGrounded) count++;
-            if (rearLeftCollider != null && rearLeftCollider.isGrounded) count++;
-            if (rearRightCollider != null && rearRightCollider.isGrounded) count++;
-            return count;
-        }
-
-        private void SetFrontWheelStiffness(float stiffness)
-        {
-            if (frontLeftCollider == null || frontRightCollider == null) return;
-
-            var curve = frontLeftCollider.sidewaysFriction;
-            curve.stiffness = stiffness * GetEffectiveWeatherFriction();
-            frontLeftCollider.sidewaysFriction = curve;
-            frontRightCollider.sidewaysFriction = curve;
-        }
-
-        private void SetRearWheelStiffness(float stiffness)
-        {
-            if (rearLeftCollider == null || rearRightCollider == null) return;
-
-            var curve = rearLeftCollider.sidewaysFriction;
-            curve.stiffness = stiffness * GetEffectiveWeatherFriction();
-            rearLeftCollider.sidewaysFriction = curve;
-            rearRightCollider.sidewaysFriction = curve;
-        }
-
-        private void ApplyAntiRollBars()
-        {
-            // Incorporate AxleFront / AxleBack TorqueCoef from .vehcarsim with antiRollForce (clamped to safe PhysX range)
-            float frontStiff = Mathf.Clamp(antiRollForce + carSimConfig.AxleFrontTorqueCoef * 500f, 3500f, 8000f);
-            float rearStiff = Mathf.Clamp(antiRollForce + carSimConfig.AxleBackTorqueCoef * 500f, 3500f, 8000f);
-            ApplyAntiRollForAxle(frontLeftCollider, frontRightCollider, frontStiff);
-            ApplyAntiRollForAxle(rearLeftCollider, rearRightCollider, rearStiff);
-        }
-
-        private void ApplyAntiRollForAxle(WheelCollider wl, WheelCollider wr, float axleAntiRollForce)
-        {
-            if (wl == null || wr == null) return;
-
-            WheelHit hit;
-            float travelL = 1.0f;
-            float travelR = 1.0f;
-            float suspDistL = Mathf.Max(0.08f, wl.suspensionDistance);
-            float suspDistR = Mathf.Max(0.08f, wr.suspensionDistance);
-
-            bool groundedL = wl.GetGroundHit(out hit);
-            if (groundedL)
-                travelL = Mathf.Clamp01((-wl.transform.InverseTransformPoint(hit.point).y - wl.radius) / suspDistL);
-
-            bool groundedR = wr.GetGroundHit(out hit);
-            if (groundedR)
-                travelR = Mathf.Clamp01((-wr.transform.InverseTransformPoint(hit.point).y - wr.radius) / suspDistR);
-
-            float antiRollDelta = (travelL - travelR) * axleAntiRollForce;
-
-            if (groundedL)
-                rb.AddForceAtPosition(wl.transform.up * -antiRollDelta, wl.transform.position);
-            if (groundedR)
-                rb.AddForceAtPosition(wr.transform.up * antiRollDelta, wr.transform.position);
-        }
-
-        private void ApplyDownforce()
-        {
-            // Aerodynamic downforce proportional to forward velocity squared (clamped so collision spikes cannot launch vehicle)
-            Vector3 vel = rb.linearVelocity;
-            float speedSqr = Mathf.Min(vel.sqrMagnitude, 6400f);
-            rb.AddForce(-transform.up * downforce * (speedSqr / 100f));
-
-            // Airborne gravity assist: MM2 uses higher effective gravity than Unity's default 9.81 m/s^2,
-            // so airborne cars arc lower off jump ramps (e.g. under bridge arches) and drop back to the road faster.
-            if (CountGroundedWheels() == 0)
-            {
-                float extraGravity = 4.6f;
-                if (vel.y > 2.0f)
-                {
-                    extraGravity += Mathf.Min((vel.y - 2.0f) * 0.45f, 3.2f);
-                }
-                rb.AddForce(Vector3.down * extraGravity, ForceMode.Acceleration);
-            }
-        }
-
         private void UpdateWheelMeshes()
         {
             if (VehicleDamage != null && VehicleDamage.IsTotaled)
             {
-                // Wheels have detached and roll independently in world space
                 return;
             }
-            SyncWheelPose(frontLeftCollider, frontLeftMesh);
-            SyncWheelPose(frontRightCollider, frontRightMesh);
-            SyncWheelPose(rearLeftCollider, rearLeftMesh);
-            SyncWheelPose(rearRightCollider, rearRightMesh);
-        }
-
-        private void SyncWheelPose(WheelCollider col, Transform meshTrans)
-        {
-            if (col == null || meshTrans == null) return;
-
-            col.GetWorldPose(out Vector3 pos, out Quaternion rot);
-            meshTrans.position = pos;
-            meshTrans.rotation = rot;
+            if (physicsEngine != null)
+            {
+                physicsEngine.SyncWheelVisuals(frontLeftMesh, frontRightMesh, rearLeftMesh, rearRightMesh);
+            }
         }
 
         private void EnsureTireSmokeEmitters()
         {
-            if (tireSmokeRL == null && rearLeftCollider != null)
+            if (tireSmokeRL == null)
             {
-                Vector3 rlPos = rearLeftCollider.transform.localPosition + new Vector3(0f, -rearLeftCollider.radius * 0.82f, -0.15f);
+                Vector3 rlPos = rearLeftCollider != null
+                    ? rearLeftCollider.transform.localPosition + new Vector3(0f, -rearLeftCollider.radius * 0.82f, -0.15f)
+                    : physicsContext.WheelMounts[2].LocalPosition + new Vector3(0f, -0.28f, -0.15f);
                 tireSmokeRL = CreateTireSmokeEmitter("MM2_TireSmoke_RL", rlPos);
             }
-            if (tireSmokeRR == null && rearRightCollider != null)
+            if (tireSmokeRR == null)
             {
-                Vector3 rrPos = rearRightCollider.transform.localPosition + new Vector3(0f, -rearRightCollider.radius * 0.82f, -0.15f);
+                Vector3 rrPos = rearRightCollider != null
+                    ? rearRightCollider.transform.localPosition + new Vector3(0f, -rearRightCollider.radius * 0.82f, -0.15f)
+                    : physicsContext.WheelMounts[3].LocalPosition + new Vector3(0f, -0.28f, -0.15f);
                 tireSmokeRR = CreateTireSmokeEmitter("MM2_TireSmoke_RR", rrPos);
             }
         }
@@ -1608,33 +746,12 @@ namespace MM2.Vehicle
         private void UpdateTireSmoke()
         {
             EnsureTireSmokeEmitters();
-            if (tireSmokeRL == null || tireSmokeRR == null || rb == null) return;
+            if (tireSmokeRL == null || tireSmokeRR == null || rb == null || physicsEngine == null) return;
 
-            bool rlGrounded = rearLeftCollider != null && rearLeftCollider.isGrounded;
-            bool rrGrounded = rearRightCollider != null && rearRightCollider.isGrounded;
-
-            Vector3 vel = rb.linearVelocity;
-            float latSpeed = Mathf.Abs(Vector3.Dot(vel, transform.right));
-
-            // 1. Launch wheelspin smoke (full throttle from 2..23 mph, matching Video 1 frames 3-5)
-            float launchIntensity = 0f;
-            if (currentThrottle > 0.80f && currentSpeedMph > 1.5f && currentSpeedMph < 23f)
-            {
-                launchIntensity = Mathf.Clamp01(1.0f - (currentSpeedMph - 4f) / 19f) * 0.85f;
-            }
-
-            // 2. Full-lock cornering drift / lateral slip / handbrake smoke
-            float driftIntensity = 0f;
-            if (currentSpeedMph > 10f)
-            {
-                float latFactor = Mathf.InverseLerp(2.0f, 8.5f, latSpeed);
-                float hbFactor = isHandbrakeActive ? 1.0f : 0f;
-                driftIntensity = Mathf.Max(latFactor, hbFactor);
-            }
-
-            float totalIntensity = Mathf.Clamp01(Mathf.Max(launchIntensity, driftIntensity));
-            bool emitRL = rlGrounded && totalIntensity > 0.12f;
-            bool emitRR = rrGrounded && totalIntensity > 0.12f;
+            VehiclePhysicsTelemetry t = physicsEngine.Telemetry;
+            float totalIntensity = t.TireSmokeIntensity;
+            bool emitRL = t.RearLeftGrounded && totalIntensity > 0.12f;
+            bool emitRR = t.RearRightGrounded && totalIntensity > 0.12f;
 
             float rate = Mathf.Lerp(18f, 68f, totalIntensity);
             float size = Mathf.Lerp(0.55f, 1.15f, totalIntensity);

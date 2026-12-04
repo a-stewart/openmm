@@ -192,6 +192,7 @@ namespace MM2.UI
         public bool EnableLiveMenuBackground = false;
         public bool ShowFpsCounter = false;
         public bool EnableDebugMode = false;
+        public int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
     }
 
     /// <summary>
@@ -229,6 +230,7 @@ namespace MM2.UI
         public static bool EnableLiveMenuBackground = false;
         public static bool ShowFpsCounter = false;
         public static bool EnableDebugMode = false;
+        public static int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
         public static int SavedDisplayIndex = -1;
         public static string SavedDisplayName = "";
         public static int SavedWindowMode = -1; // -1 = Default, 0 = FullScreenWindow, 1 = ExclusiveFullScreen, 2 = Windowed
@@ -320,6 +322,7 @@ namespace MM2.UI
                         EnableLiveMenuBackground = data.EnableLiveMenuBackground;
                         ShowFpsCounter = data.ShowFpsCounter;
                         EnableDebugMode = data.EnableDebugMode;
+                        PhysicsEngine = Mathf.Clamp(data.PhysicsEngine, 0, 1);
                         SavedDisplayIndex = data.DisplayIndex;
                         SavedDisplayName = data.DisplayName ?? "";
                         SavedWindowMode = data.WindowMode;
@@ -374,7 +377,8 @@ namespace MM2.UI
                     ResolutionHeight = SavedResolutionHeight > 0 ? SavedResolutionHeight : Screen.height,
                     EnableLiveMenuBackground = EnableLiveMenuBackground,
                     ShowFpsCounter = ShowFpsCounter,
-                    EnableDebugMode = EnableDebugMode
+                    EnableDebugMode = EnableDebugMode,
+                    PhysicsEngine = Mathf.Clamp(PhysicsEngine, 0, 1)
                 };
                 string json = JsonUtility.ToJson(data, true);
                 File.WriteAllText(path, json);
@@ -697,6 +701,7 @@ namespace MM2.UI
         private Text txtDisplayValue;
         private Text txtResolutionValue;
         private Text txtWindowModeValue;
+        private Text txtPhysicsEngineValue;
         private Image imgLiveUiCheckboxBox;
         private Image imgLiveUiCheckTick;
         private Text txtLiveUiCheckMark;
@@ -711,6 +716,8 @@ namespace MM2.UI
         private int idxResolution = 0;
         private static readonly string[] windowModeLabels = { "Fullscreen Window", "Exclusive Fullscreen", "Windowed" };
         private int idxWindowMode = 0;
+        private static readonly string[] physicsEngineLabels = { "Open Madness Arcade", "Authentic MM2 (AGE)" };
+        private int idxPhysicsEngine = 0;
         private Coroutine activeMoveDisplayCoroutine;
 
         // Shared Top-Left Header Logo & Real Text Title
@@ -3817,6 +3824,7 @@ namespace MM2.UI
             idxWindowMode = MM2GameSession.SavedWindowMode >= 0
                 ? Mathf.Clamp(MM2GameSession.SavedWindowMode, 0, windowModeLabels.Length - 1)
                 : MM2GameSession.WindowModeIndexFromFullScreenMode(Screen.fullScreenMode);
+            idxPhysicsEngine = Mathf.Clamp(MM2GameSession.PhysicsEngine, 0, physicsEngineLabels.Length - 1);
         }
 
         private void ApplySavedDisplayOnStartup()
@@ -3935,10 +3943,10 @@ namespace MM2.UI
             CreateShadowLabel(
                 "Lbl_OptionsOverviewBody",
                 leftBox.transform,
-                "Configure display monitor, resolution, window mode, and menu presentation settings.\n\n" +
-                "• Display Monitor: Choose which connected screen (e.g. laptop panel or external monitor) displays the game.\n\n" +
-                "• Display Resolution: Select the rendering resolution for the game window.\n\n" +
+                "Configure display, vehicle physics engine, and interface settings.\n\n" +
+                "• Display Monitor & Resolution: Choose which connected screen and rendering resolution to use.\n\n" +
                 "• Window Mode: Switch between Fullscreen Window, Exclusive Fullscreen, or Windowed.\n\n" +
+                "• Physics Engine: Choose between Open Madness Arcade (WheelCollider + assists) or Authentic MM2 (AGE brush-tire & raycast suspension).\n\n" +
                 "• Live UI Background: Renders a real-time 3D scene behind the menus instead of the static backdrop.\n\n" +
                 "• Show FPS Counter: Displays a real-time frames-per-second counter during gameplay.",
                 24f,
@@ -4024,11 +4032,29 @@ namespace MM2.UI
                 getOptionsDynamic: () => windowModeLabels
             );
 
-            CreateSolidRect("Divider_OptionsMid", parent, 832f, 445f, 1088f, 4f, new Color32(8, 8, 52, 255));
+            // 4d. Physics Engine Dropdown Selector
+            CreateShadowLabel("Lbl_PhysicsEngine", parent, "PHYSICS", 860f, 435f, 330f, 60f, 36, TextAnchor.MiddleRight, Color.white);
+            txtPhysicsEngineValue = CreateSelectorBoxWithSteppers(
+                parent,
+                "Selector_PhysicsEngine",
+                1215f,
+                435f,
+                580f,
+                60f,
+                physicsEngineLabels[Mathf.Clamp(idxPhysicsEngine, 0, physicsEngineLabels.Length - 1)],
+                onUp: () => CyclePhysicsEngine(-1),
+                onDown: () => CyclePhysicsEngine(1),
+                options: physicsEngineLabels,
+                getCurrentIndex: () => idxPhysicsEngine,
+                onSelectIndex: SetPhysicsEngineIndex,
+                getOptionsDynamic: () => physicsEngineLabels
+            );
+
+            CreateSolidRect("Divider_OptionsMid", parent, 832f, 522f, 1088f, 4f, new Color32(8, 8, 52, 255));
 
             // 5. Checkbox: Enable / Disable Live 3D UI Background (Disabled by default)
             GameObject chkRow = CreateUIObject("Row_ToggleLiveUI", parent);
-            SetTopLeftRect(chkRow.GetComponent<RectTransform>(), 910f, 480f, 860f, 64f);
+            SetTopLeftRect(chkRow.GetComponent<RectTransform>(), 910f, 552f, 860f, 64f);
             Image rowHit = chkRow.AddComponent<Image>();
             rowHit.color = new Color(0f, 0f, 0f, 0f);
 
@@ -4068,7 +4094,7 @@ namespace MM2.UI
 
             // 5b. Checkbox: Enable / Disable FPS Counter (Disabled by default)
             GameObject fpsChkRow = CreateUIObject("Row_ToggleFpsCounter", parent);
-            SetTopLeftRect(fpsChkRow.GetComponent<RectTransform>(), 910f, 560f, 860f, 64f);
+            SetTopLeftRect(fpsChkRow.GetComponent<RectTransform>(), 910f, 632f, 860f, 64f);
             Image fpsRowHit = fpsChkRow.AddComponent<Image>();
             fpsRowHit.color = new Color(0f, 0f, 0f, 0f);
 
@@ -4106,7 +4132,7 @@ namespace MM2.UI
 
             // 5c. Checkbox: Enable / Disable Debug Mode (Disabled by default)
             GameObject dbgChkRow = CreateUIObject("Row_ToggleDebugMode", parent);
-            SetTopLeftRect(dbgChkRow.GetComponent<RectTransform>(), 910f, 640f, 860f, 64f);
+            SetTopLeftRect(dbgChkRow.GetComponent<RectTransform>(), 910f, 712f, 860f, 64f);
             Image dbgRowHit = dbgChkRow.AddComponent<Image>();
             dbgRowHit.color = new Color(0f, 0f, 0f, 0f);
 
@@ -4175,12 +4201,7 @@ namespace MM2.UI
                     out float _
                 );
 
-                TextAsset oflAsset = Resources.Load<TextAsset>("Fonts/OFL");
-                string oflLicenseText = (oflAsset != null && !string.IsNullOrEmpty(oflAsset.text))
-                    ? oflAsset.text.Trim()
-                    : "Copyright 2020 The Open Sans Project Authors (https://github.com/googlefonts/opensans)\n" +
-                      "This Font Software is licensed under the SIL Open Font License, Version 1.1.\n" +
-                      "https://openfontlicense.org";
+                string thirdPartyNoticesBody = LoadThirdPartyNoticesForHelpScreen();
 
                 string helpDocument =
                     "<size=28><color=#FFE818>OPEN MADNESS</color></size>\n" +
@@ -4210,9 +4231,7 @@ namespace MM2.UI
                     "• Pause / Return to Menu:       Escape\n\n\n" +
                     "<size=28><color=#FFE818>THIRD-PARTY OPEN SOURCE NOTICES</color></size>\n" +
                     "<color=#4882EB>────────────────────────────────────────────────────────────────────────────────</color>\n" +
-                    "Open Sans Font Family (v3.003)\n" +
-                    "Files: OpenSans-Bold.ttf, OpenSans-ExtraBold.ttf, OpenSans-ExtraBoldItalic.ttf, OpenSans-CondensedExtraBold.ttf\n\n" +
-                    "<size=21><color=#C3D0E8>" + oflLicenseText + "</color></size>";
+                    thirdPartyNoticesBody;
 
                 float padX = 28f;
                 float padY = 20f;
@@ -4252,6 +4271,110 @@ namespace MM2.UI
             {
                 ShowScreen(previousScreenBeforeOptions);
             });
+        }
+
+        private static string LoadThirdPartyNoticesForHelpScreen()
+        {
+            string raw = null;
+            try
+            {
+                DirectoryInfo parentDir = Directory.GetParent(Application.dataPath);
+                string rootDir = parentDir != null ? parentDir.FullName : Application.dataPath;
+                string[] candidates =
+                {
+                    Path.Combine(rootDir, "THIRD_PARTY_NOTICES.md"),
+                    Path.Combine(rootDir, "THIRD_PARTY_NOTICES.txt"),
+                    Path.Combine(Application.dataPath, "THIRD_PARTY_NOTICES.md"),
+                    Path.Combine(Application.dataPath, "THIRD_PARTY_NOTICES.txt")
+                };
+
+                foreach (string path in candidates)
+                {
+                    if (File.Exists(path))
+                    {
+                        raw = File.ReadAllText(path);
+                        break;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[MM2 Help] Failed to read THIRD_PARTY_NOTICES: {ex.Message}");
+            }
+
+            if (string.IsNullOrEmpty(raw))
+            {
+                TextAsset resAsset = Resources.Load<TextAsset>("THIRD_PARTY_NOTICES");
+                if (resAsset != null) raw = resAsset.text;
+            }
+
+            if (string.IsNullOrEmpty(raw))
+            {
+                return "See THIRD_PARTY_NOTICES.md distributed alongside the Open Madness executable for full third-party open-source license notices.";
+            }
+
+            var sb = new System.Text.StringBuilder(raw.Length + 256);
+            string[] lines = raw.Replace("\r\n", "\n").Split('\n');
+            bool inCodeBlock = false;
+
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i];
+                string trimmed = line.Trim();
+
+                if (trimmed.StartsWith("```"))
+                {
+                    if (!inCodeBlock)
+                    {
+                        inCodeBlock = true;
+                        sb.Append("<size=20><color=#C3D0E8>");
+                    }
+                    else
+                    {
+                        inCodeBlock = false;
+                        sb.Append("</color></size>\n");
+                    }
+                    continue;
+                }
+
+                if (inCodeBlock)
+                {
+                    sb.Append(line).Append('\n');
+                    continue;
+                }
+
+                // Skip top-level markdown title since BuildHelpScreen already renders the section banner
+                if (trimmed.StartsWith("# "))
+                {
+                    continue;
+                }
+
+                if (trimmed == "---")
+                {
+                    sb.Append("\n<color=#4882EB>────────────────────────────────────────────────────────────</color>\n");
+                    continue;
+                }
+
+                if (trimmed.StartsWith("## "))
+                {
+                    string heading = trimmed.Substring(3).Trim();
+                    sb.Append("<size=25><color=#FFE818>").Append(heading).Append("</color></size>\n");
+                    continue;
+                }
+
+                string clean = line.Replace("**", "").Replace("`", "");
+                if (clean.StartsWith("* ")) clean = "• " + clean.Substring(2);
+                else if (clean.StartsWith("  * ")) clean = "   • " + clean.Substring(4);
+
+                sb.Append(clean).Append('\n');
+            }
+
+            if (inCodeBlock)
+            {
+                sb.Append("</color></size>");
+            }
+
+            return sb.ToString().Trim();
         }
 
         private void CycleDisplay(int dir)
@@ -4397,6 +4520,33 @@ namespace MM2.UI
             }
         }
 
+        private void CyclePhysicsEngine(int dir)
+        {
+            SetPhysicsEngineIndex((idxPhysicsEngine + dir + physicsEngineLabels.Length) % physicsEngineLabels.Length);
+        }
+
+        private void SetPhysicsEngineIndex(int idx)
+        {
+            idxPhysicsEngine = Mathf.Clamp(idx, 0, physicsEngineLabels.Length - 1);
+            MM2GameSession.PhysicsEngine = idxPhysicsEngine;
+            MM2GameSession.SaveSettings();
+
+            var targetType = (VehiclePhysicsEngineType)idxPhysicsEngine;
+            foreach (var car in FindObjectsByType<ArcadeVehicleController>(FindObjectsSortMode.None))
+            {
+                if (car != null)
+                {
+                    car.SetPhysicsEngine(targetType);
+                }
+            }
+
+            RefreshOptionsUI();
+            if (txtOptionsBottomHelp != null)
+            {
+                txtOptionsBottomHelp.text = $"Physics engine set to {physicsEngineLabels[idxPhysicsEngine]} (saved to settings.json).";
+            }
+        }
+
         private void ToggleLiveUiBackground()
         {
             MM2GameSession.EnableLiveMenuBackground = !MM2GameSession.EnableLiveMenuBackground;
@@ -4459,6 +4609,12 @@ namespace MM2.UI
             if (txtWindowModeValue != null && idxWindowMode >= 0 && idxWindowMode < windowModeLabels.Length)
             {
                 txtWindowModeValue.text = windowModeLabels[idxWindowMode];
+            }
+
+            idxPhysicsEngine = Mathf.Clamp(MM2GameSession.PhysicsEngine, 0, physicsEngineLabels.Length - 1);
+            if (txtPhysicsEngineValue != null && idxPhysicsEngine >= 0 && idxPhysicsEngine < physicsEngineLabels.Length)
+            {
+                txtPhysicsEngineValue.text = physicsEngineLabels[idxPhysicsEngine];
             }
 
             bool liveOn = MM2GameSession.EnableLiveMenuBackground;

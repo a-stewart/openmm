@@ -11,8 +11,19 @@ namespace MM2.Vehicle
     public class MM2CarSimConfig
     {
         public float Mass = 1500f;
+        /// <summary>
+        /// Unclamped authored mass from `.vehcarsim` / `.mmcarsim` used by Authentic MM2 physics.
+        /// </summary>
+        public float RawMass = 0f;
         public Vector3 InertiaBox = new Vector3(2.0f, 1.0f, 3.0f);
         public Vector3 CenterOfGravity = new Vector3(0.0f, -0.10f, 0.20f);
+        /// <summary>
+        /// Authentic AGE CenterOfGravity converted to Unity Z-forward (`(x, y, -z)`),
+        /// where `Body.centerOfMass = -RawCenterOfGravity`.
+        /// </summary>
+        public Vector3 RawCenterOfGravity = Vector3.zero;
+        public float WheelWidthFront = 0.26f;
+        public float WheelWidthBack = 0.28f;
         public float BoundFriction = 0.30f;
         public float BoundElasticity = 0.20f;
         public int DrivetrainType = 0; // 0 = RWD, 1 = FWD, 2 = AWD
@@ -26,6 +37,14 @@ namespace MM2.Vehicle
         public Vector3 AeroAngVel2Damp = new Vector3(0.40f, 1.50f, 0.50f);
         public float AeroDrag = 0.0f;
         public float AeroDown = 0.0f;
+        /// <summary>
+        /// Authored aerodynamic damping flags/values preserved verbatim (including intentional zeros)
+        /// for Authentic MM2 physics without altering Arcade fallback defaults.
+        /// </summary>
+        public bool HasAuthoredAeroAngCDamp = false;
+        public Vector3 RawAeroAngCDamp = Vector3.zero;
+        public bool HasAuthoredAeroAngVel2Damp = false;
+        public Vector3 RawAeroAngVel2Damp = Vector3.zero;
 
         // Engine
         public float EngineAngInertia = 1.0f;
@@ -72,6 +91,16 @@ namespace MM2.Vehicle
         public float GyroReverse180 = 1.80f;
         public float GyroPitch = 0.0f;
         public float GyroRoll = 0.0f;
+        /// <summary>
+        /// Authored `.vehGyro` values (defaulting to 0 when a vehicle has no `.vehGyro` or omits keys)
+        /// used by Authentic MM2 physics without altering Arcade fallback defaults.
+        /// </summary>
+        public bool HasAuthoredGyro = false;
+        public float RawGyroDrift = 0.0f;
+        public float RawGyroSpin180 = 0.0f;
+        public float RawGyroReverse180 = 0.0f;
+        public float RawGyroPitch = 0.0f;
+        public float RawGyroRoll = 0.0f;
 
         // asNode steering filter (tune/<basename>.asNode)
         public float SpeedBaseLow = 5.0f;
@@ -82,6 +111,14 @@ namespace MM2.Vehicle
         public float DiscreteSteeringDeltaOutHi = 1.0f;
         public float DiscreteSteeringDeltaInHi = 5.0f;
         public float DiscreteSteeringFilterHi = 1.2f;
+
+        // vehStuck recovery parameters (tune/vehicle/<basename>.vehStuck)
+        public float StuckPosThresh = 1.25f;
+        public float StuckMoveThresh = 1.75f;
+        public float StuckTimeThresh = 0.30f;
+        public float StuckTurn = 1.57f;
+        public float StuckRotation = 0.39f;
+        public float StuckTranslation = 0.10f;
 
         /// <summary>
         /// Repairs any zeroed-out fields if Unity's scene serializer creates a default instance
@@ -125,6 +162,11 @@ namespace MM2.Vehicle
             if (DiscreteSteeringDeltaOutHi <= 0.1f) DiscreteSteeringDeltaOutHi = 1.0f;
             if (DiscreteSteeringDeltaInHi <= 0.1f) DiscreteSteeringDeltaInHi = 5.0f;
             if (DiscreteSteeringFilterHi <= 0.1f) DiscreteSteeringFilterHi = 1.2f;
+            if (WheelWidthFront <= 0.05f) WheelWidthFront = 0.26f;
+            if (WheelWidthBack <= 0.05f) WheelWidthBack = 0.28f;
+            if (StuckPosThresh <= 0.05f) StuckPosThresh = 1.25f;
+            if (StuckMoveThresh <= 0.05f) StuckMoveThresh = 1.75f;
+            if (StuckTimeThresh <= 0.02f) StuckTimeThresh = 0.30f;
 
             if (WheelFront == null) WheelFront = MM2WheelConfig.CreateDefaultFront();
             else WheelFront.EnsureValidDefaults(true);

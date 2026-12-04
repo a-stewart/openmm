@@ -43,6 +43,8 @@ namespace MM2.Vehicle
         public Vector3 WheelPosRL;
         public Vector3 WheelPosRR;
         public float WheelRadius = 0.35f;
+        public float WheelWidthFront = 0.26f;
+        public float WheelWidthBack = 0.28f;
         public string IdleAudioName;
         public string DriveAudioName;
         public string HornAudioName;
@@ -440,11 +442,21 @@ namespace MM2.Vehicle
             var mtx2 = MM2RuntimePkgLoader.ReadMtx(spec.BaseName, "whl2");
             var mtx3 = MM2RuntimePkgLoader.ReadMtx(spec.BaseName, "whl3");
 
-            if (mtx0.IsValid) spec.WheelPosFL = new Vector3(-mtx0.Position.x, mtx0.Position.y, -mtx0.Position.z);
-            if (mtx1.IsValid) spec.WheelPosFR = new Vector3(-mtx1.Position.x, mtx1.Position.y, -mtx1.Position.z);
-            if (mtx2.IsValid) spec.WheelPosRL = new Vector3(-mtx2.Position.x, mtx2.Position.y, -mtx2.Position.z);
-            if (mtx3.IsValid) spec.WheelPosRR = new Vector3(-mtx3.Position.x, mtx3.Position.y, -mtx3.Position.z);
+            if (mtx0.IsValid) spec.WheelPosFL = new Vector3(mtx0.Position.x, mtx0.Position.y, -mtx0.Position.z);
+            if (mtx1.IsValid) spec.WheelPosFR = new Vector3(mtx1.Position.x, mtx1.Position.y, -mtx1.Position.z);
+            if (mtx2.IsValid) spec.WheelPosRL = new Vector3(mtx2.Position.x, mtx2.Position.y, -mtx2.Position.z);
+            if (mtx3.IsValid) spec.WheelPosRR = new Vector3(mtx3.Position.x, mtx3.Position.y, -mtx3.Position.z);
             if (mtx0.IsValid && mtx0.Max.y > 0.1f) spec.WheelRadius = mtx0.Max.y;
+            if (mtx0.IsValid)
+            {
+                float w = Mathf.Abs(mtx0.Max.x - mtx0.Min.x);
+                if (w > 0.08f && w < 1.2f) spec.WheelWidthFront = w;
+            }
+            if (mtx2.IsValid)
+            {
+                float w = Mathf.Abs(mtx2.Max.x - mtx2.Min.x);
+                if (w > 0.08f && w < 1.2f) spec.WheelWidthBack = w;
+            }
         }
 
         private static void PopulateCarSimFromArchive(VehicleSpec spec)
@@ -478,6 +490,10 @@ namespace MM2.Vehicle
 
             if (spec.CarSim == null) spec.CarSim = new MM2CarSimConfig();
             MM2CarSimConfig cfg = spec.CarSim;
+            cfg.HasAuthoredAeroAngCDamp = false;
+            cfg.RawAeroAngCDamp = Vector3.zero;
+            cfg.HasAuthoredAeroAngVel2Damp = false;
+            cfg.RawAeroAngVel2Damp = Vector3.zero;
 
             if (!string.IsNullOrEmpty(text))
             {
@@ -566,6 +582,7 @@ namespace MM2.Vehicle
                         if (key.Equals("Mass", StringComparison.OrdinalIgnoreCase) && v0 > 100f)
                         {
                             cfg.Mass = v0;
+                            cfg.RawMass = v0;
                             spec.SimMassKg = v0;
                         }
                         else if (key.Equals("InertiaBox", StringComparison.OrdinalIgnoreCase) && hasVec3)
@@ -577,6 +594,7 @@ namespace MM2.Vehicle
                         {
                             // Convert AGE right-handed (-Z forward) to Unity left-handed (+Z forward)
                             cfg.CenterOfGravity = new Vector3(-v0, v1, -v2);
+                            cfg.RawCenterOfGravity = new Vector3(v0, v1, -v2);
                             spec.CenterOfGravity = new Vector3(-v0, Mathf.Min(-0.35f, v1 - 0.25f), -v2);
                         }
                         else if (key.Equals("BoundFriction", StringComparison.OrdinalIgnoreCase))
@@ -596,11 +614,21 @@ namespace MM2.Vehicle
                              currentBlock.Equals("AeroCollide", StringComparison.OrdinalIgnoreCase))
                     {
                         if (key.Equals("AngCDamp", StringComparison.OrdinalIgnoreCase) && hasVec3)
-                            cfg.AeroAngCDamp = new Vector3(v0, v1, v2);
+                        {
+                            Vector3 val = new Vector3(v0, v1, v2);
+                            cfg.AeroAngCDamp = val;
+                            cfg.RawAeroAngCDamp = val;
+                            cfg.HasAuthoredAeroAngCDamp = true;
+                        }
                         else if (key.Equals("AngVelDamp", StringComparison.OrdinalIgnoreCase) && hasVec3)
                             cfg.AeroAngVelDamp = new Vector3(v0, v1, v2);
                         else if (key.Equals("AngVel2Damp", StringComparison.OrdinalIgnoreCase) && hasVec3)
-                            cfg.AeroAngVel2Damp = new Vector3(v0, v1, v2);
+                        {
+                            Vector3 val = new Vector3(v0, v1, v2);
+                            cfg.AeroAngVel2Damp = val;
+                            cfg.RawAeroAngVel2Damp = val;
+                            cfg.HasAuthoredAeroAngVel2Damp = true;
+                        }
                         else if (key.Equals("Drag", StringComparison.OrdinalIgnoreCase))
                             cfg.AeroDrag = v0;
                         else if (key.Equals("Down", StringComparison.OrdinalIgnoreCase))
@@ -765,6 +793,13 @@ namespace MM2.Vehicle
             }
 
             // Also parse tune/vehicle/<basename>.vehGyro
+            cfg.HasAuthoredGyro = false;
+            cfg.RawGyroDrift = 0f;
+            cfg.RawGyroSpin180 = 0f;
+            cfg.RawGyroReverse180 = 0f;
+            cfg.RawGyroPitch = 0f;
+            cfg.RawGyroRoll = 0f;
+
             string[] gyroCandidates =
             {
                 $"tune/vehicle/{baseLower}.vehgyro",
@@ -779,6 +814,7 @@ namespace MM2.Vehicle
                 string gyroText = MM2ArchiveSystem.ReadFileText(gCand);
                 if (string.IsNullOrEmpty(gyroText)) continue;
 
+                cfg.HasAuthoredGyro = true;
                 foreach (string rawLine in gyroText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
                 {
                     string[] tokens = rawLine.Trim().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
@@ -786,11 +822,11 @@ namespace MM2.Vehicle
                     if (!float.TryParse(tokens[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float gv)) continue;
 
                     string k = tokens[0];
-                    if (k.Equals("Drift", StringComparison.OrdinalIgnoreCase)) cfg.GyroDrift = gv;
-                    else if (k.Equals("Spin180", StringComparison.OrdinalIgnoreCase)) cfg.GyroSpin180 = gv;
-                    else if (k.Equals("Reverse180", StringComparison.OrdinalIgnoreCase)) cfg.GyroReverse180 = gv;
-                    else if (k.Equals("Pitch", StringComparison.OrdinalIgnoreCase)) cfg.GyroPitch = gv;
-                    else if (k.Equals("Roll", StringComparison.OrdinalIgnoreCase)) cfg.GyroRoll = gv;
+                    if (k.Equals("Drift", StringComparison.OrdinalIgnoreCase)) { cfg.GyroDrift = gv; cfg.RawGyroDrift = gv; }
+                    else if (k.Equals("Spin180", StringComparison.OrdinalIgnoreCase)) { cfg.GyroSpin180 = gv; cfg.RawGyroSpin180 = gv; }
+                    else if (k.Equals("Reverse180", StringComparison.OrdinalIgnoreCase)) { cfg.GyroReverse180 = gv; cfg.RawGyroReverse180 = gv; }
+                    else if (k.Equals("Pitch", StringComparison.OrdinalIgnoreCase)) { cfg.GyroPitch = gv; cfg.RawGyroPitch = gv; }
+                    else if (k.Equals("Roll", StringComparison.OrdinalIgnoreCase)) { cfg.GyroRoll = gv; cfg.RawGyroRoll = gv; }
                 }
                 break;
             }
@@ -825,6 +861,42 @@ namespace MM2.Vehicle
                     else if (k.Equals("DiscreteSteeringDeltaOutHi", StringComparison.OrdinalIgnoreCase)) cfg.DiscreteSteeringDeltaOutHi = nv;
                     else if (k.Equals("DiscreteSteeringDeltaInHi", StringComparison.OrdinalIgnoreCase)) cfg.DiscreteSteeringDeltaInHi = nv;
                     else if (k.Equals("DiscreteSteeringFilterHi", StringComparison.OrdinalIgnoreCase)) cfg.DiscreteSteeringFilterHi = nv;
+                }
+                break;
+            }
+
+            // Copy parsed wheel widths onto CarSimConfig
+            cfg.WheelWidthFront = spec.WheelWidthFront;
+            cfg.WheelWidthBack = spec.WheelWidthBack;
+
+            // Also parse tune/vehicle/<basename>.vehStuck for authentic stuck/rollover recovery
+            string[] stuckCandidates =
+            {
+                $"tune/vehicle/{baseLower}.vehstuck",
+                $"tune/{baseLower}.vehstuck",
+                baseLower == "vpfire" ? "tune/vehicle/vpftruck.vehstuck" : null,
+                baseLower == "vpdblbus" ? "tune/vehicle/vpddbus.vehstuck" : null,
+                baseLower == "vpcentury" ? "tune/vehicle/vpsemi.vehstuck" : null
+            };
+            foreach (string sCand in stuckCandidates)
+            {
+                if (string.IsNullOrEmpty(sCand)) continue;
+                string stuckText = MM2ArchiveSystem.ReadFileText(sCand);
+                if (string.IsNullOrEmpty(stuckText)) continue;
+
+                foreach (string rawLine in stuckText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string[] tokens = rawLine.Trim().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (tokens.Length < 2) continue;
+                    if (!float.TryParse(tokens[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float sv)) continue;
+
+                    string k = tokens[0];
+                    if (k.Equals("Turn", StringComparison.OrdinalIgnoreCase)) cfg.StuckTurn = sv;
+                    else if (k.Equals("Rotation", StringComparison.OrdinalIgnoreCase)) cfg.StuckRotation = sv;
+                    else if (k.Equals("Translation", StringComparison.OrdinalIgnoreCase)) cfg.StuckTranslation = sv;
+                    else if (k.Equals("TimeThresh", StringComparison.OrdinalIgnoreCase)) cfg.StuckTimeThresh = sv;
+                    else if (k.Equals("PosThresh", StringComparison.OrdinalIgnoreCase)) cfg.StuckPosThresh = sv;
+                    else if (k.Equals("MoveThresh", StringComparison.OrdinalIgnoreCase)) cfg.StuckMoveThresh = sv;
                 }
                 break;
             }
@@ -1306,6 +1378,12 @@ namespace MM2.Vehicle
             car.lateralGripAssist = 3.2f;
             car.velocityTurnAlign = 0.0f;
             car.steerYawAssist = 0.45f;
+
+            car.SetWheelMounts(
+                new VehicleWheelMount(spec.WheelPosFL, spec.WheelRadius, spec.WheelWidthFront),
+                new VehicleWheelMount(spec.WheelPosFR, spec.WheelRadius, spec.WheelWidthFront),
+                new VehicleWheelMount(spec.WheelPosRL, spec.WheelRadius, spec.WheelWidthBack),
+                new VehicleWheelMount(spec.WheelPosRR, spec.WheelRadius, spec.WheelWidthBack));
 
             car.ApplyMM2CarSimConfig(spec.CarSim);
             car.EnforceMinimumBaseTune();
