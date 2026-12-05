@@ -44,9 +44,13 @@ namespace MM2.Vehicle
         private ArcadeVehicleController controller;
         private string loadedBasename = "";
 
-        // Parsed vehicle POV & mirror settings
+        // Parsed vehicle POV, track chase, & mirror settings
         private Vector3 povLocalOffset = new Vector3(0f, 1.20f, 0.52f);
         private float povFieldOfView = 68f;
+        private bool hasTrackNearOffset;
+        private Vector3 trackNearOffset = new Vector3(0f, 2.75f, -5.0f);
+        private bool hasTrackFarOffset;
+        private Vector3 trackFarOffset = new Vector3(0f, 3.65f, -6.6f);
         private Vector3 mirrorLocalPos = new Vector3(0f, 1.58f, -0.20f);
         private float mirrorFov = 32f;
         private float mirrorNearClip = 0.65f;
@@ -93,6 +97,10 @@ namespace MM2.Vehicle
         public bool Has3DDashboard => has3DDashboard;
         public Vector3 PovLocalOffset => povLocalOffset;
         public float PovFieldOfView => povFieldOfView;
+        public bool HasTrackNearOffset => hasTrackNearOffset;
+        public Vector3 TrackNearOffset => trackNearOffset;
+        public bool HasTrackFarOffset => hasTrackFarOffset;
+        public Vector3 TrackFarOffset => trackFarOffset;
 
         private void Awake()
         {
@@ -136,6 +144,7 @@ namespace MM2.Vehicle
             if (!string.IsNullOrEmpty(cleanName))
             {
                 ParseCamPov(cleanName);
+                ParseTrackCameras(cleanName);
                 ParseMirrorTune(cleanName);
                 ParseDashAsNode(cleanName);
                 BuildCockpitRig(cleanName);
@@ -148,6 +157,10 @@ namespace MM2.Vehicle
         {
             povLocalOffset = new Vector3(0f, 1.20f, 0.52f);
             povFieldOfView = 68f;
+            hasTrackNearOffset = false;
+            trackNearOffset = new Vector3(0f, 2.75f, -5.0f);
+            hasTrackFarOffset = false;
+            trackFarOffset = new Vector3(0f, 3.65f, -6.6f);
             mirrorLocalPos = new Vector3(0f, 1.58f, -0.20f);
             mirrorFov = 32f;
             mirrorNearClip = 0.65f;
@@ -185,6 +198,24 @@ namespace MM2.Vehicle
             if (TryParseFloatField(text, "CameraFOV", out float fov) && fov >= 45f && fov <= 105f)
             {
                 povFieldOfView = fov;
+            }
+        }
+
+        private void ParseTrackCameras(string baseName)
+        {
+            string nearText = MM2ArchiveSystem.ReadFileText($"tune/camera/{baseName}_near.camTrackCS");
+            if (!string.IsNullOrEmpty(nearText) && TryParseVec3Field(nearText, "Offset", out Vector3 ageNear))
+            {
+                // AGE (+Z behind car) -> Unity (-Z behind car)
+                trackNearOffset = new Vector3(ageNear.x, ageNear.y, -Mathf.Abs(ageNear.z));
+                hasTrackNearOffset = true;
+            }
+
+            string farText = MM2ArchiveSystem.ReadFileText($"tune/camera/{baseName}_far.camTrackCS");
+            if (!string.IsNullOrEmpty(farText) && TryParseVec3Field(farText, "Offset", out Vector3 ageFar))
+            {
+                trackFarOffset = new Vector3(ageFar.x, ageFar.y, -Mathf.Abs(ageFar.z));
+                hasTrackFarOffset = true;
             }
         }
 
@@ -650,12 +681,18 @@ namespace MM2.Vehicle
             float steer = controller != null ? controller.CurrentSteer : 0f;
             float speedMph = controller != null ? controller.CurrentSpeedMph : 0f;
 
-            // Calibrate analog speedometer needle against MM2's dial sweep scale:
-            // standard/slow vehicles map SpeedRotMax to ~150 mph, while high-top-speed cars scale with TransHigh * 1.45.
-            float transHigh = (controller != null && controller.carSimConfig != null)
+            // Calibrate analog speedometer needle against MM2's exact top-gear redline speed:
+            // Trans.High is authored at Engine.OptRPM, so normalized speed 1.0 corresponds to TransHigh * (MaxRPM / OptRPM).
+            float transHigh = (controller != null && controller.carSimConfig != null && controller.carSimConfig.TransHigh > 10f)
                 ? controller.carSimConfig.TransHigh
                 : 95f;
-            float dialMaxSpeedMph = transHigh > 30f ? Mathf.Max(150f, transHigh * 1.45f) : 150f;
+            float optRpm = (controller != null && controller.carSimConfig != null && controller.carSimConfig.EngineOptRPM > 500f)
+                ? controller.carSimConfig.EngineOptRPM
+                : 5500f;
+            float maxRpmCfg = (controller != null && controller.carSimConfig != null && controller.carSimConfig.EngineMaxRPM > optRpm)
+                ? controller.carSimConfig.EngineMaxRPM
+                : optRpm * 1.35f;
+            float dialMaxSpeedMph = Mathf.Max(60f, transHigh * (maxRpmCfg / optRpm));
 
             // Read live engine RPM directly from active physics telemetry so the 3D tach matches the HUD rev bar
             float rpm = controller != null ? controller.CurrentEngineRPM : 800f;
@@ -677,7 +714,7 @@ namespace MM2.Vehicle
                 : 0f;
 
             smoothedSteer = Mathf.Lerp(smoothedSteer, steer, dt * 12f);
-            smoothedSpeed01 = Mathf.Lerp(smoothedSpeed01, Mathf.Clamp01(speedMph / dialMaxSpeedMph), dt * 10f);
+            smoothedSpeed01 = Mathf.Lerp(smoothedSpeed01, Mathf.Clamp01(speedMph / dialMaxSpeedMph), dt * 16f);
             smoothedRpm01 = Mathf.Lerp(smoothedRpm01, Mathf.Clamp01(rpm / maxRpm), dt * 12f);
             smoothedDamage01 = Mathf.Lerp(smoothedDamage01, Mathf.Clamp01(dmg01), dt * 6f);
 

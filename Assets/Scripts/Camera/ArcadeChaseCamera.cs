@@ -42,67 +42,153 @@ namespace MM2.CameraSystem
         private float defaultNearClip = 0.3f;
         private float defaultFov = 60f;
         private bool cameraDefaultsCaptured;
-        private Transform cachedBumperTarget;
-        private Mesh cachedBumperBodyMesh;
+        private Transform cachedBoundsTarget;
+        private Mesh cachedBoundsFirstMesh;
+        private int cachedBoundsMeshCount = -1;
         private Vector3 computedBumperOffset = new Vector3(0f, 0.90f, 2.35f);
+        private Vector3 computedNearOffset = new Vector3(0f, 2.75f, -5.0f);
+        private Vector3 computedFarOffset = new Vector3(0f, 3.65f, -6.6f);
+        private float computedLookHeight = 0.85f;
+        private float computedRoofHeight = 1.45f;
 
-        private Vector3 GetComputedBumperOffset()
+        private void RefreshVehicleCameraOffsets()
         {
-            if (target == null) return bumperOffset;
+            if (target == null) return;
 
             Transform bodyTf = target.Find("Body_Mesh");
-            MeshFilter bodyMf = bodyTf != null ? bodyTf.GetComponent<MeshFilter>() : null;
-            Mesh bodyMesh = bodyMf != null ? bodyMf.sharedMesh : null;
-
-            if (cachedBumperTarget == target && cachedBumperBodyMesh == bodyMesh)
+            MeshFilter[] bodyFilters = bodyTf != null ? bodyTf.GetComponentsInChildren<MeshFilter>(true) : null;
+            int meshCount = bodyFilters != null ? bodyFilters.Length : 0;
+            Mesh firstMesh = null;
+            for (int i = 0; i < meshCount; i++)
             {
-                return computedBumperOffset;
-            }
-
-            cachedBumperTarget = target;
-            cachedBumperBodyMesh = bodyMesh;
-
-            float frontZ = 2.15f;
-            float minY = 0.25f;
-            float maxY = 1.45f;
-            bool foundBounds = false;
-
-            if (bodyMesh != null && bodyTf != null)
-            {
-                Bounds b = bodyMesh.bounds;
-                Vector3 s = bodyTf.localScale;
-                Vector3 p = bodyTf.localPosition;
-                float bMaxZ = p.z + Mathf.Max(b.min.z * s.z, b.max.z * s.z);
-                float bMinY = p.y + Mathf.Min(b.min.y * s.y, b.max.y * s.y);
-                float bMaxY = p.y + Mathf.Max(b.min.y * s.y, b.max.y * s.y);
-                if (bMaxZ > 0.5f && bMaxZ < 12f)
+                if (bodyFilters[i] != null && bodyFilters[i].sharedMesh != null)
                 {
-                    frontZ = bMaxZ;
-                    minY = bMinY;
-                    maxY = bMaxY;
-                    foundBounds = true;
+                    firstMesh = bodyFilters[i].sharedMesh;
+                    break;
                 }
             }
+
+            if (cachedBoundsTarget == target && cachedBoundsMeshCount == meshCount && cachedBoundsFirstMesh == firstMesh)
+            {
+                return;
+            }
+
+            cachedBoundsTarget = target;
+            cachedBoundsMeshCount = meshCount;
+            cachedBoundsFirstMesh = firstMesh;
+
+            float minY = float.MaxValue;
+            float maxY = float.MinValue;
+            float minZ = float.MaxValue;
+            float maxZ = float.MinValue;
+            bool foundBounds = false;
+
+            void EncapsulateMeshFilters(Transform rootTf)
+            {
+                if (rootTf == null) return;
+                MeshFilter[] filters = rootTf.GetComponentsInChildren<MeshFilter>(true);
+                for (int i = 0; i < filters.Length; i++)
+                {
+                    MeshFilter mf = filters[i];
+                    if (mf == null || mf.sharedMesh == null) continue;
+                    Bounds b = mf.sharedMesh.bounds;
+                    if (b.size.sqrMagnitude < 1e-6f) continue;
+
+                    Transform mfTf = mf.transform;
+                    Vector3 bMin = b.min;
+                    Vector3 bMax = b.max;
+                    for (int cx = 0; cx < 2; cx++)
+                    {
+                        float lx = cx == 0 ? bMin.x : bMax.x;
+                        for (int cy = 0; cy < 2; cy++)
+                        {
+                            float ly = cy == 0 ? bMin.y : bMax.y;
+                            for (int cz = 0; cz < 2; cz++)
+                            {
+                                float lz = cz == 0 ? bMin.z : bMax.z;
+                                Vector3 localPt = target.InverseTransformPoint(mfTf.TransformPoint(new Vector3(lx, ly, lz)));
+                                if (localPt.y < minY) minY = localPt.y;
+                                if (localPt.y > maxY) maxY = localPt.y;
+                                if (localPt.z < minZ) minZ = localPt.z;
+                                if (localPt.z > maxZ) maxZ = localPt.z;
+                                foundBounds = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            EncapsulateMeshFilters(bodyTf);
+            EncapsulateMeshFilters(target.Find("DetachableParts"));
 
             BoxCollider rootCol = target.GetComponent<BoxCollider>();
             if (rootCol != null)
             {
+                float colMinZ = rootCol.center.z - rootCol.size.z * 0.5f;
                 float colMaxZ = rootCol.center.z + rootCol.size.z * 0.5f;
-                if (!foundBounds || colMaxZ > frontZ)
-                {
-                    frontZ = Mathf.Max(frontZ, colMaxZ);
-                }
+                float colMinY = rootCol.center.y - rootCol.size.y * 0.5f;
+                float colMaxY = rootCol.center.y + rootCol.size.y * 0.5f;
                 if (!foundBounds)
                 {
-                    minY = rootCol.center.y - rootCol.size.y * 0.5f;
-                    maxY = rootCol.center.y + rootCol.size.y * 0.5f;
+                    minZ = colMinZ;
+                    maxZ = colMaxZ;
+                    minY = colMinY;
+                    maxY = colMaxY;
+                    foundBounds = true;
+                }
+                else
+                {
+                    minZ = Mathf.Min(minZ, colMinZ);
+                    maxZ = Mathf.Max(maxZ, colMaxZ);
+                    minY = Mathf.Min(minY, colMinY);
+                    maxY = Mathf.Max(maxY, colMaxY);
                 }
             }
 
-            float height = Mathf.Clamp(minY + (maxY - minY) * 0.44f, 0.70f, 1.35f);
-            // Place camera cleanly in front of the frontmost bumper vertex so no vehicle geometry enters the near plane
-            computedBumperOffset = new Vector3(0f, height, frontZ + 0.18f);
-            return computedBumperOffset;
+            if (!foundBounds || maxZ <= minZ + 0.2f || maxZ > 18f || minZ < -18f)
+            {
+                minY = 0.25f;
+                maxY = 1.45f;
+                minZ = -2.35f;
+                maxZ = 2.15f;
+            }
+
+            // Ensure scene-serialized baseline chase offsets keep the raised vertical vantage point
+            float baseNearY = Mathf.Max(2.75f, nearOffset.y);
+            float baseNearZ = nearOffset.z;
+            float baseFarY = Mathf.Max(3.65f, farOffset.y);
+            float baseFarZ = farOffset.z;
+
+            var dash = target.GetComponent<MM2.Vehicle.MM2VehicleDashboard>();
+            if (dash != null)
+            {
+                if (dash.HasTrackNearOffset)
+                {
+                    baseNearZ = Mathf.Min(baseNearZ, dash.TrackNearOffset.z);
+                    baseNearY = Mathf.Max(baseNearY, dash.TrackNearOffset.y);
+                }
+                if (dash.HasTrackFarOffset)
+                {
+                    baseFarZ = Mathf.Min(baseFarZ, dash.TrackFarOffset.z);
+                    baseFarY = Mathf.Max(baseFarY, dash.TrackFarOffset.y);
+                }
+            }
+
+            // Enforce safe bounds clearances so tall/long vehicles (city bus, double-decker bus, semi)
+            // never put ChaseNear/ChaseFar inside the roof or rear overhang, and Bumper sits cleanly ahead of the nose.
+            float nearZ = Mathf.Min(baseNearZ, minZ - 2.65f);
+            float nearY = Mathf.Max(baseNearY, maxY + 1.15f);
+            computedNearOffset = new Vector3(0f, nearY, nearZ);
+
+            float farZ = Mathf.Min(baseFarZ, Mathf.Min(nearZ - 2.2f, minZ - 4.8f));
+            float farY = Mathf.Max(baseFarY, maxY + 1.85f);
+            computedFarOffset = new Vector3(0f, farY, farZ);
+
+            float bumperHeight = Mathf.Clamp(minY + (maxY - minY) * 0.42f, 0.72f, 1.80f);
+            computedBumperOffset = new Vector3(0f, bumperHeight, maxZ + 0.22f);
+
+            computedLookHeight = Mathf.Max(0.85f, (minY + maxY) * 0.52f);
+            computedRoofHeight = Mathf.Max(1.45f, maxY + 0.35f);
         }
 
         private void CaptureCameraDefaults()
@@ -230,22 +316,19 @@ namespace MM2.CameraSystem
 
             postEventElapsed = 0f;
             CheckModeSwitch();
-
-            // Ensure scene-serialized camera offsets use the raised vertical vantage point
-            if (nearOffset.y < 2.75f) nearOffset.y = 2.75f;
-            if (farOffset.y < 3.65f) farOffset.y = 3.65f;
+            RefreshVehicleCameraOffsets();
 
             Vector3 baseOffset;
             switch (currentMode)
             {
                 case CameraMode.Bumper:
-                    baseOffset = GetComputedBumperOffset();
+                    baseOffset = computedBumperOffset;
                     break;
                 case CameraMode.ChaseFar:
-                    baseOffset = farOffset;
+                    baseOffset = computedFarOffset;
                     break;
                 default:
-                    baseOffset = nearOffset;
+                    baseOffset = computedNearOffset;
                     break;
             }
 
@@ -335,7 +418,7 @@ namespace MM2.CameraSystem
                 float lookForwardDist = 2.8f;
                 float slopePitchY = Mathf.Min(0f, target.forward.y) * lookForwardDist * 1.35f +
                                     Mathf.Max(0f, target.forward.y) * lookForwardDist * 0.65f;
-                Vector3 lookTarget = target.position + (trailDir * lookForwardDist) + Vector3.up * (0.85f + slopePitchY);
+                Vector3 lookTarget = target.position + (trailDir * lookForwardDist) + Vector3.up * (computedLookHeight + slopePitchY);
                 Quaternion targetRot = Quaternion.LookRotation(lookTarget - transform.position, Vector3.up);
                 transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, Time.deltaTime * followRotationDamping);
             }
@@ -348,7 +431,7 @@ namespace MM2.CameraSystem
             Transform carRoot = target != null ? target.root : null;
 
             // 1. Linecast from above the car to the camera to prevent clipping into steep hill crests behind the car
-            Vector3 anchor = carPos + Vector3.up * 1.45f;
+            Vector3 anchor = carPos + Vector3.up * computedRoofHeight;
             Vector3 toCam = camPos - anchor;
             float dist = toCam.magnitude;
             if (dist > 0.2f)
@@ -404,7 +487,7 @@ namespace MM2.CameraSystem
         private Vector3 PreventBuildingAndTerrainClipping(Vector3 focusPos, Vector3 camPos, float minDistance)
         {
             Transform carRoot = target != null ? target.root : null;
-            Vector3 anchor = focusPos + Vector3.up * 1.25f;
+            Vector3 anchor = focusPos + Vector3.up * Mathf.Max(1.25f, computedLookHeight);
             Vector3 toCam = camPos - anchor;
             float dist = toCam.magnitude;
             if (dist <= 0.25f) return camPos;
