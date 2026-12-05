@@ -99,8 +99,12 @@ namespace MM2.Vehicle
         private float rawThrottleInput;
         private bool pendingShiftUp;
         private bool pendingShiftDown;
+        private ParticleSystem tireSmokeFL;
+        private ParticleSystem tireSmokeFR;
         private ParticleSystem tireSmokeRL;
         private ParticleSystem tireSmokeRR;
+        private readonly VehicleWheelContact[] wheelParticleContacts = new VehicleWheelContact[4];
+        private VehicleAudio cachedVehicleAudio;
         private MM2SkidmarkSystem skidmarkSystem;
 
         // Pluggable physics engine strategy
@@ -656,20 +660,37 @@ namespace MM2.Vehicle
 
         private void EnsureTireSmokeEmitters()
         {
-            if (tireSmokeRL == null)
+            Vector3 flPos = ComputeWheelParticleLocalOffset(0, frontLeftCollider);
+            Vector3 frPos = ComputeWheelParticleLocalOffset(1, frontRightCollider);
+            Vector3 rlPos = ComputeWheelParticleLocalOffset(2, rearLeftCollider);
+            Vector3 rrPos = ComputeWheelParticleLocalOffset(3, rearRightCollider);
+
+            if (tireSmokeFL == null) tireSmokeFL = CreateTireSmokeEmitter("MM2_WheelPtx_FL", flPos);
+            else tireSmokeFL.transform.localPosition = flPos;
+
+            if (tireSmokeFR == null) tireSmokeFR = CreateTireSmokeEmitter("MM2_WheelPtx_FR", frPos);
+            else tireSmokeFR.transform.localPosition = frPos;
+
+            if (tireSmokeRL == null) tireSmokeRL = CreateTireSmokeEmitter("MM2_TireSmoke_RL", rlPos);
+            else tireSmokeRL.transform.localPosition = rlPos;
+
+            if (tireSmokeRR == null) tireSmokeRR = CreateTireSmokeEmitter("MM2_TireSmoke_RR", rrPos);
+            else tireSmokeRR.transform.localPosition = rrPos;
+        }
+
+        private Vector3 ComputeWheelParticleLocalOffset(int wheelIndex, WheelCollider wc)
+        {
+            if (wc != null)
             {
-                Vector3 rlPos = rearLeftCollider != null
-                    ? rearLeftCollider.transform.localPosition + new Vector3(0f, -rearLeftCollider.radius * 0.82f, -0.15f)
-                    : physicsContext.WheelMounts[2].LocalPosition + new Vector3(0f, -0.28f, -0.15f);
-                tireSmokeRL = CreateTireSmokeEmitter("MM2_TireSmoke_RL", rlPos);
+                return wc.transform.localPosition + new Vector3(0f, -wc.radius * 0.82f, -0.15f);
             }
-            if (tireSmokeRR == null)
+            if (physicsContext != null && physicsContext.WheelMounts != null && wheelIndex < physicsContext.WheelMounts.Length)
             {
-                Vector3 rrPos = rearRightCollider != null
-                    ? rearRightCollider.transform.localPosition + new Vector3(0f, -rearRightCollider.radius * 0.82f, -0.15f)
-                    : physicsContext.WheelMounts[3].LocalPosition + new Vector3(0f, -0.28f, -0.15f);
-                tireSmokeRR = CreateTireSmokeEmitter("MM2_TireSmoke_RR", rrPos);
+                VehicleWheelMount mount = physicsContext.WheelMounts[wheelIndex];
+                float r = mount.Radius > 0.05f ? mount.Radius : 0.34f;
+                return mount.LocalPosition + new Vector3(0f, -r * 0.82f, -0.15f);
             }
+            return new Vector3((wheelIndex & 1) == 0 ? -0.8f : 0.8f, 0.1f, wheelIndex < 2 ? 1.2f : -1.2f);
         }
 
         private ParticleSystem CreateTireSmokeEmitter(string emitterName, Vector3 localOffset)
@@ -766,20 +787,159 @@ namespace MM2.Vehicle
             EnsureTireSmokeEmitters();
             if (tireSmokeRL == null || tireSmokeRR == null || rb == null || physicsEngine == null) return;
 
+            if (cachedVehicleAudio == null)
+            {
+                cachedVehicleAudio = GetComponent<VehicleAudio>();
+            }
+
             VehiclePhysicsTelemetry t = physicsEngine.Telemetry;
-            float totalIntensity = t.TireSmokeIntensity;
-            bool emitRL = t.RearLeftGrounded && totalIntensity > 0.12f;
-            bool emitRR = t.RearRightGrounded && totalIntensity > 0.12f;
+            for (int w = 0; w < 4; w++)
+            {
+                if (!physicsEngine.TryGetWheelContact(w, out wheelParticleContacts[w]))
+                {
+                    wheelParticleContacts[w] = default;
+                }
+            }
 
-            float rate = Mathf.Lerp(18f, 68f, totalIntensity);
-            float size = Mathf.Lerp(0.55f, 1.15f, totalIntensity);
-            Color smokeCol = new Color(0.95f, 0.95f, 0.95f, Mathf.Lerp(0.38f, 0.68f, totalIntensity));
+            VehicleAudio.RoadSurfaceKind surface = cachedVehicleAudio != null
+                ? cachedVehicleAudio.CurrentRoadSurface
+                : ((MM2EnvironmentManager.CurrentWeatherIndex == 3 || MM2EnvironmentManager.WeatherFriction < 0.88f)
+                    ? VehicleAudio.RoadSurfaceKind.WetAsphalt
+                    : VehicleAudio.RoadSurfaceKind.Asphalt);
 
-            SetTireSmokeState(tireSmokeRL, emitRL, smokeCol, rate, size);
-            SetTireSmokeState(tireSmokeRR, emitRR, smokeCol, rate, size);
+            bool isRaining = MM2EnvironmentManager.CurrentWeatherIndex == 3;
+            float speedMph = t.SpeedMph;
+            float smokeSlip = t.TireSmokeIntensity;
+
+            ParticleSystem[] emitters = { tireSmokeFL, tireSmokeFR, tireSmokeRL, tireSmokeRR };
+            for (int i = 0; i < 4; i++)
+            {
+                ParticleSystem ps = emitters[i];
+                if (ps == null) continue;
+
+                bool isRear = i >= 2;
+                bool grounded = wheelParticleContacts[i].Grounded || (isRear && (i == 2 ? t.RearLeftGrounded : t.RearRightGrounded));
+                if (!grounded)
+                {
+                    SetWheelParticleState(ps, false, Color.white, 0f, 0.5f, -0.08f, 0.8f, 1.4f, 0.7f);
+                    continue;
+                }
+
+                float wheelSlip = Mathf.Max(wheelParticleContacts[i].SlipIntensity, isRear ? smokeSlip : smokeSlip * 0.45f);
+                bool emit = false;
+                Color col = Color.white;
+                float rate = 0f;
+                float size = 0.6f;
+                float gravity = -0.08f;
+                float minSpd = 0.6f;
+                float maxSpd = 1.8f;
+                float life = 0.8f;
+
+                switch (surface)
+                {
+                    case VehicleAudio.RoadSurfaceKind.ShallowWater:
+                    {
+                        float spd01 = Mathf.Clamp01((speedMph - 3.5f) / 42f);
+                        float intensity = Mathf.Clamp01(Mathf.Max(spd01, wheelSlip * 0.85f));
+                        emit = intensity > 0.06f && speedMph > 3.5f;
+                        rate = Mathf.Lerp(20f, 82f, intensity);
+                        size = Mathf.Lerp(0.42f, 1.05f, intensity);
+                        gravity = 1.35f;
+                        minSpd = Mathf.Lerp(1.6f, 4.2f, intensity);
+                        maxSpd = Mathf.Lerp(3.2f, 6.8f, intensity);
+                        life = Mathf.Lerp(0.32f, 0.58f, intensity);
+                        col = new Color(0.84f, 0.94f, 0.99f, Mathf.Lerp(0.45f, 0.78f, intensity));
+                        break;
+                    }
+                    case VehicleAudio.RoadSurfaceKind.WetAsphalt:
+                    {
+                        // In rain/wet pavement, replace dry smoke with wet tire spray & high-speed roostertails
+                        float sprayFromSpeed = isRaining
+                            ? Mathf.Clamp01((speedMph - 16f) / 68f) * (isRear ? 0.85f : 0.48f)
+                            : Mathf.Clamp01((speedMph - 24f) / 72f) * (isRear ? 0.55f : 0.25f);
+                        float intensity = Mathf.Clamp01(Mathf.Max(sprayFromSpeed, wheelSlip * 0.95f));
+                        emit = intensity > 0.10f && speedMph > 6f;
+                        rate = Mathf.Lerp(14f, 64f, intensity);
+                        size = Mathf.Lerp(0.42f, 0.96f, intensity);
+                        gravity = 0.45f;
+                        minSpd = Mathf.Lerp(0.9f, 2.5f, intensity);
+                        maxSpd = Mathf.Lerp(1.8f, 4.4f, intensity);
+                        life = Mathf.Lerp(0.35f, 0.62f, intensity);
+                        col = new Color(0.82f, 0.88f, 0.92f, Mathf.Lerp(0.24f, 0.52f, intensity));
+                        break;
+                    }
+                    case VehicleAudio.RoadSurfaceKind.Grass:
+                    {
+                        float spd01 = Mathf.Clamp01((speedMph - 12f) / 55f) * (isRear ? 0.75f : 0.35f);
+                        float intensity = Mathf.Clamp01(Mathf.Max(spd01, wheelSlip));
+                        emit = intensity > 0.10f && (speedMph > 6f || wheelSlip > 0.20f);
+                        rate = Mathf.Lerp(14f, 58f, intensity);
+                        size = Mathf.Lerp(0.38f, 0.85f, intensity);
+                        gravity = 0.58f;
+                        minSpd = Mathf.Lerp(1.0f, 2.8f, intensity);
+                        maxSpd = Mathf.Lerp(2.0f, 4.6f, intensity);
+                        life = Mathf.Lerp(0.38f, 0.68f, intensity);
+                        col = new Color(0.46f, 0.54f, 0.30f, Mathf.Lerp(0.36f, 0.68f, intensity));
+                        break;
+                    }
+                    case VehicleAudio.RoadSurfaceKind.DirtOrSand:
+                    {
+                        float spd01 = Mathf.Clamp01((speedMph - 8f) / 48f) * (isRear ? 0.85f : 0.45f);
+                        float intensity = Mathf.Clamp01(Mathf.Max(spd01, wheelSlip));
+                        emit = intensity > 0.08f && (speedMph > 5f || wheelSlip > 0.18f);
+                        rate = Mathf.Lerp(18f, 66f, intensity);
+                        size = Mathf.Lerp(0.55f, 1.25f, intensity);
+                        gravity = -0.02f;
+                        minSpd = Mathf.Lerp(0.7f, 2.0f, intensity);
+                        maxSpd = Mathf.Lerp(1.4f, 3.4f, intensity);
+                        life = Mathf.Lerp(0.58f, 1.05f, intensity);
+                        col = new Color(0.76f, 0.67f, 0.52f, Mathf.Lerp(0.34f, 0.65f, intensity));
+                        break;
+                    }
+                    case VehicleAudio.RoadSurfaceKind.Snow:
+                    {
+                        float spd01 = Mathf.Clamp01((speedMph - 10f) / 50f) * (isRear ? 0.80f : 0.40f);
+                        float intensity = Mathf.Clamp01(Mathf.Max(spd01, wheelSlip));
+                        emit = intensity > 0.10f && (speedMph > 5f || wheelSlip > 0.18f);
+                        rate = Mathf.Lerp(16f, 64f, intensity);
+                        size = Mathf.Lerp(0.44f, 0.98f, intensity);
+                        gravity = 0.42f;
+                        minSpd = Mathf.Lerp(1.0f, 2.6f, intensity);
+                        maxSpd = Mathf.Lerp(1.9f, 4.2f, intensity);
+                        life = Mathf.Lerp(0.42f, 0.72f, intensity);
+                        col = new Color(0.94f, 0.97f, 1.0f, Mathf.Lerp(0.40f, 0.72f, intensity));
+                        break;
+                    }
+                    default:
+                    {
+                        // Dry asphalt / cobble: classic tire smoke on rear wheels or heavily slipping front wheels
+                        float intensity = isRear ? Mathf.Max(smokeSlip, wheelSlip) : (wheelSlip > 0.45f ? wheelSlip : 0f);
+                        emit = intensity > 0.12f;
+                        rate = Mathf.Lerp(18f, 68f, intensity);
+                        size = Mathf.Lerp(0.55f, 1.15f, intensity);
+                        gravity = -0.08f;
+                        minSpd = 0.6f;
+                        maxSpd = 1.8f;
+                        life = Mathf.Lerp(0.55f, 1.05f, intensity);
+                        col = new Color(0.95f, 0.95f, 0.95f, Mathf.Lerp(0.38f, 0.68f, intensity));
+                        break;
+                    }
+                }
+
+                SetWheelParticleState(ps, emit, col, rate, size, gravity, minSpd, maxSpd, life);
+            }
         }
 
-        private static void SetTireSmokeState(ParticleSystem ps, bool active, Color color, float rate, float size)
+        private static void SetWheelParticleState(
+            ParticleSystem ps,
+            bool active,
+            Color color,
+            float rate,
+            float size,
+            float gravityModifier,
+            float minSpeed,
+            float maxSpeed,
+            float lifetime)
         {
             if (ps == null) return;
             var emission = ps.emission;
@@ -795,6 +955,9 @@ namespace MM2.Vehicle
             var main = ps.main;
             main.startColor = color;
             main.startSize = new ParticleSystem.MinMaxCurve(size * 0.75f, size * 1.25f);
+            main.gravityModifier = gravityModifier;
+            main.startSpeed = new ParticleSystem.MinMaxCurve(minSpeed, maxSpeed);
+            main.startLifetime = new ParticleSystem.MinMaxCurve(lifetime * 0.78f, lifetime * 1.18f);
         }
     }
 }

@@ -9,14 +9,18 @@ namespace MM2.Vehicle
     [RequireComponent(typeof(ArcadeVehicleController))]
     public class VehicleAudio : MonoBehaviour
     {
-        private enum RoadSurfaceKind
+        public enum RoadSurfaceKind
         {
             Asphalt = 0,
             WetAsphalt = 1,
-            GrassOrDirt = 2,
-            Cobble = 3,
-            Snow = 4
+            Grass = 2,
+            DirtOrSand = 3,
+            Cobble = 4,
+            Snow = 5,
+            ShallowWater = 6
         }
+
+        public RoadSurfaceKind CurrentRoadSurface => currentSurface;
 
         [Header("Audio Clips")]
         public AudioClip engineIdleClip;
@@ -472,8 +476,10 @@ namespace MM2.Vehicle
             switch (surface)
             {
                 case RoadSurfaceKind.WetAsphalt:
+                case RoadSurfaceKind.ShallowWater:
                     return wetSkidClip != null ? wetSkidClip : drySkidClip;
-                case RoadSurfaceKind.GrassOrDirt:
+                case RoadSurfaceKind.Grass:
+                case RoadSurfaceKind.DirtOrSand:
                     return grassSkidClip != null ? grassSkidClip : drySkidClip;
                 case RoadSurfaceKind.Cobble:
                     return cobbleSkidClip != null ? cobbleSkidClip : drySkidClip;
@@ -488,7 +494,8 @@ namespace MM2.Vehicle
         {
             switch (surface)
             {
-                case RoadSurfaceKind.GrassOrDirt:
+                case RoadSurfaceKind.Grass:
+                case RoadSurfaceKind.DirtOrSand:
                     return grassRollClip;
                 case RoadSurfaceKind.Cobble:
                     return cobbleRollClip;
@@ -511,15 +518,25 @@ namespace MM2.Vehicle
                 if (!string.IsNullOrEmpty(matName))
                 {
                     string lower = matName.ToLowerInvariant();
+                    if (lower.Contains("s_pond") || lower.Contains("s_water") || lower.Contains("t_water") ||
+                        lower.Contains("lagoon") || lower.Contains("fountain") || lower.Contains("puddle"))
+                    {
+                        return RoadSurfaceKind.ShallowWater;
+                    }
                     if (lower.Contains("snow") || lower.Contains("ice"))
                     {
                         return RoadSurfaceKind.Snow;
                     }
-                    if (lower.Contains("grass") || lower.Contains("turf") || lower.Contains("dirt") ||
-                        lower.Contains("lawn") || lower.Contains("mud") || lower.Contains("sand") ||
-                        lower.Contains("park_g") || lower.Contains("soil") || lower.Contains("gravel"))
+                    if (lower.Contains("dirt") || lower.Contains("mud") || lower.Contains("sand") ||
+                        lower.Contains("soil") || lower.Contains("gravel") || lower.Contains("beach") ||
+                        lower.Contains("ruble") || lower.Contains("rubble"))
                     {
-                        return RoadSurfaceKind.GrassOrDirt;
+                        return RoadSurfaceKind.DirtOrSand;
+                    }
+                    if (lower.Contains("grass") || lower.Contains("turf") || lower.Contains("lawn") ||
+                        lower.Contains("park_g"))
+                    {
+                        return RoadSurfaceKind.Grass;
                     }
                     if (lower.Contains("cobble") || lower.Contains("flagstone") || lower.Contains("brick") ||
                         lower.Contains("pave"))
@@ -532,7 +549,7 @@ namespace MM2.Vehicle
             return isWetWeather ? RoadSurfaceKind.WetAsphalt : RoadSurfaceKind.Asphalt;
         }
 
-        private static string ResolveHitMaterialName(RaycastHit hit)
+        public static string ResolveHitMaterialName(RaycastHit hit)
         {
             Collider col = hit.collider;
             if (col == null) return null;
