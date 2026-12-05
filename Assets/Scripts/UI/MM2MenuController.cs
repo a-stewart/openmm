@@ -221,6 +221,7 @@ namespace MM2.UI
         public bool EnableDebugMode = false;
         public bool EnableVehicleReflections = false;
         public bool EnableSsao = false; // Disabled by default for 4K GPU performance (see PC_Renderer.asset & AGENTS.md)
+        public int ShadowQuality = 2; // 0 = Off, 1 = Low (1024/1c), 2 = Medium (2048/2c, Default), 3 = High (2048/4c), 4 = Ultra (4096/4c)
         public int RoomVisibilityMode = 1; // 0 = Visible CPVS Rooms (MM2 Default), 1 = 2 Hops (Extended), 2 = 3 Hops, 3 = Full Map
         public int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
         public int InputDevice = 0; // 0 = Keyboard, 1 = Controller, 2 = Racing Wheel
@@ -269,6 +270,7 @@ namespace MM2.UI
         public static bool EnableDebugMode = false;
         public static bool EnableVehicleReflections = false;
         public static bool EnableSsao = false; // Disabled by default for 4K GPU performance
+        public static int ShadowQuality = 2; // 0 = Off, 1 = Low (1024/1c), 2 = Medium (2048/2c, Default), 3 = High (2048/4c), 4 = Ultra (4096/4c)
         public static int RoomVisibilityMode = 1; // 0 = Visible CPVS Rooms (MM2 Default), 1 = 2 Hops (Extended), 2 = 3 Hops, 3 = Full Map
         public static int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
         public static int InputDevice = 0; // 0 = Keyboard, 1 = Controller, 2 = Racing Wheel
@@ -370,6 +372,7 @@ namespace MM2.UI
                         EnableDebugMode = data.EnableDebugMode;
                         EnableVehicleReflections = data.EnableVehicleReflections;
                         EnableSsao = data.EnableSsao;
+                        ShadowQuality = Mathf.Clamp(data.ShadowQuality, 0, 4);
                         RoomVisibilityMode = Mathf.Clamp(data.RoomVisibilityMode, 0, 3);
                         PhysicsEngine = Mathf.Clamp(data.PhysicsEngine, 0, 1);
                         InputDevice = Mathf.Clamp(data.InputDevice, 0, 2);
@@ -438,6 +441,7 @@ namespace MM2.UI
                     EnableDebugMode = EnableDebugMode,
                     EnableVehicleReflections = EnableVehicleReflections,
                     EnableSsao = EnableSsao,
+                    ShadowQuality = Mathf.Clamp(ShadowQuality, 0, 4),
                     RoomVisibilityMode = Mathf.Clamp(RoomVisibilityMode, 0, 3),
                     PhysicsEngine = Mathf.Clamp(PhysicsEngine, 0, 1),
                     InputDevice = Mathf.Clamp(InputDevice, 0, 2),
@@ -2500,6 +2504,7 @@ namespace MM2.UI
         private Text txtResolutionValue;
         private Text txtWindowModeValue;
         private Text txtRoomVisibilityValue;
+        private Text txtShadowQualityValue;
         private Text txtPhysicsEngineValue;
         private Text txtInputDeviceValue;
         private GameObject rowWheelSensitivity;
@@ -2540,6 +2545,8 @@ namespace MM2.UI
         private int idxWindowMode = 0;
         private static readonly string[] roomVisibilityLabels = { "Visible CPVS Rooms (MM2 Default)", "2 Hops (Extended)", "3 Hops (Ultra Far)", "Full Map (No Culling)" };
         private int idxRoomVisibility = 1;
+        private static readonly string[] shadowQualityLabels = { "Off", "Low (1024, 1 Cascade)", "Medium (Default)", "High (2048, 4 Cascades)", "Ultra (4096, 4 Cascades)" };
+        private int idxShadowQuality = 2;
         private static readonly string[] physicsEngineLabels = { "Open Madness Arcade", "Authentic MM2 (AGE)" };
         private int idxPhysicsEngine = 0;
         private static readonly string[] inputDeviceLabels = { "Keyboard", "Controller", "Racing Wheel" };
@@ -6306,6 +6313,7 @@ namespace MM2.UI
                     "• Display & Resolution: Select which connected monitor and rendering resolution to use.\n\n" +
                     "• Window Mode: Switch between Fullscreen Window, Exclusive Fullscreen, or Windowed.\n\n" +
                     "• Culling Depth: Controls recursive CPVS room culling depth (MM2 default, 2–3 hops, or Full Map).\n\n" +
+                    "• Shadow Quality: Controls directional sun shadow map size, cascade count, and distance (Medium uses 2048px with 2 cascades at 160m for crisp near-car shadows without 4-cascade overhead).\n\n" +
                     "• Vehicle Reflections: Enables sky-horizon reflection cubemaps and clearcoat paint shine.\n\n" +
                     "• Ambient Occlusion (SSAO): Adds soft contact shading in corners and crevices (off by default for maximum 4K frame rate).\n\n" +
                     "• Live 3D UI Background: Renders a live 3D city flyover behind the menu screens.\n\n" +
@@ -6436,6 +6444,30 @@ namespace MM2.UI
                 txtRoomVisibilityValue.resizeTextForBestFit = true;
                 txtRoomVisibilityValue.resizeTextMinSize = 20;
                 txtRoomVisibilityValue.resizeTextMaxSize = 30;
+            }
+
+            idxShadowQuality = Mathf.Clamp(MM2GameSession.ShadowQuality, 0, shadowQualityLabels.Length - 1);
+            CreateShadowLabel("Lbl_ShadowQuality", parent, "SHADOW QUALITY", 860f, 556f, 330f, 60f, 34, TextAnchor.MiddleRight, Color.white);
+            txtShadowQualityValue = CreateSelectorBoxWithSteppers(
+                parent,
+                "Selector_ShadowQuality",
+                1215f,
+                556f,
+                580f,
+                60f,
+                shadowQualityLabels[idxShadowQuality],
+                onUp: () => CycleShadowQuality(-1),
+                onDown: () => CycleShadowQuality(1),
+                options: shadowQualityLabels,
+                getCurrentIndex: () => idxShadowQuality,
+                onSelectIndex: SetShadowQualityIndex,
+                getOptionsDynamic: () => shadowQualityLabels
+            );
+            if (txtShadowQualityValue != null)
+            {
+                txtShadowQualityValue.resizeTextForBestFit = true;
+                txtShadowQualityValue.resizeTextMinSize = 20;
+                txtShadowQualityValue.resizeTextMaxSize = 30;
             }
 
             // 5. Bottom Navigation: [ <-- BACK ] to Options Hub
@@ -7760,6 +7792,21 @@ namespace MM2.UI
             SetVideoOptionsStatus($"Culling depth set to {roomVisibilityLabels[idxRoomVisibility]} (saved to settings.json).");
         }
 
+        private void CycleShadowQuality(int dir)
+        {
+            SetShadowQualityIndex((idxShadowQuality + dir + shadowQualityLabels.Length) % shadowQualityLabels.Length);
+        }
+
+        private void SetShadowQualityIndex(int idx)
+        {
+            idxShadowQuality = Mathf.Clamp(idx, 0, shadowQualityLabels.Length - 1);
+            MM2GameSession.ShadowQuality = idxShadowQuality;
+            MM2GameSession.SaveSettings();
+            MM2EnvironmentManager.ApplyUrpPerformanceSettings();
+            RefreshOptionsUI();
+            SetVideoOptionsStatus($"Shadow quality set to {shadowQualityLabels[idxShadowQuality]} (saved to settings.json).");
+        }
+
         private void RefreshOptionsUI()
         {
             if (txtDisplayValue != null && idxDisplay >= 0 && idxDisplay < displayLabels.Length)
@@ -7781,6 +7828,12 @@ namespace MM2.UI
             if (txtRoomVisibilityValue != null && idxRoomVisibility >= 0 && idxRoomVisibility < roomVisibilityLabels.Length)
             {
                 txtRoomVisibilityValue.text = roomVisibilityLabels[idxRoomVisibility];
+            }
+
+            idxShadowQuality = Mathf.Clamp(MM2GameSession.ShadowQuality, 0, shadowQualityLabels.Length - 1);
+            if (txtShadowQualityValue != null && idxShadowQuality >= 0 && idxShadowQuality < shadowQualityLabels.Length)
+            {
+                txtShadowQualityValue.text = shadowQualityLabels[idxShadowQuality];
             }
 
             idxPhysicsEngine = Mathf.Clamp(MM2GameSession.PhysicsEngine, 0, physicsEngineLabels.Length - 1);
@@ -7866,12 +7919,14 @@ namespace MM2.UI
 
                 string physText = physicsEngineLabels[idxPhysicsEngine];
                 string visText = roomVisibilityLabels[idxRoomVisibility];
+                string shadowText = shadowQualityLabels[idxShadowQuality];
 
                 txtOptionsHubSummary.text =
                     $"VIDEO OPTIONS\n" +
                     $"• Display: {dispText}\n" +
                     $"• Resolution: {resText} ({winText})\n" +
                     $"• Culling Depth: {visText}\n" +
+                    $"• Shadows: {shadowText}\n" +
                     $"• Reflections: {(MM2GameSession.EnableVehicleReflections ? "On" : "Off")}   •   SSAO: {(MM2GameSession.EnableSsao ? "On" : "Off")}   •   Live UI: {(MM2GameSession.EnableLiveMenuBackground ? "On" : "Off")}   •   FPS: {(MM2GameSession.ShowFpsCounter ? "On" : "Off")}\n\n" +
                     $"CONTROLLER OPTIONS\n" +
                     $"• Device: {ctrlText}\n" +

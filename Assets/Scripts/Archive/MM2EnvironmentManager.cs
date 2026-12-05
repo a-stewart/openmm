@@ -334,8 +334,21 @@ namespace MM2.Archive
         }
 
         /// <summary>
-        /// Applies 4K-friendly URP pipeline settings and syncs the opt-in SSAO renderer feature
-        /// with `MM2GameSession.EnableSsao` (default false).
+        /// Returns the directional main-light shadow mode corresponding to `MM2GameSession.ShadowQuality`:
+        /// 0 = Off, 1 = Low (Hard), 2 = Medium (Soft, Default), 3 = High (Soft), 4 = Ultra (Soft).
+        /// </summary>
+        public static LightShadows GetConfiguredMainLightShadows()
+        {
+            int q = Mathf.Clamp(MM2GameSession.ShadowQuality, 0, 4);
+            if (q == 0) return LightShadows.None;
+            if (q == 1) return LightShadows.Hard;
+            return LightShadows.Soft;
+        }
+
+        /// <summary>
+        /// Applies 4K-friendly URP pipeline settings, syncs the opt-in SSAO renderer feature
+        /// with `MM2GameSession.EnableSsao` (default false), and configures directional shadow
+        /// quality (`MM2GameSession.ShadowQuality`, default 2 = Medium: 2048px, 2 cascades, 160m).
         ///
         /// Intentionally disabled URP features (see also `PC_RPAsset.asset` &amp; `PC_Renderer.asset`
         /// and `AGENTS.md` for re-enabling instructions if future shaders require them):
@@ -347,21 +360,45 @@ namespace MM2.Archive
         ///   output; disabling halves 4K color-buffer memory bandwidth (`RGBA8` vs `RGBA16F`).
         /// - `PC_Renderer.asset` `m_RenderingMode = 0` (Standard Forward instead of Forward+): avoids
         ///   clustered light-binning overhead when only directional + a few local lights are active.
+        /// - `PC_RPAsset.asset` `m_AdditionalLightShadowsSupported = 0`: no spot/point lights in Open
+        ///   Madness cast shadows (headlights, sirens, and fill lights all use `LightShadows.None`),
+        ///   and `m_SoftShadowQuality = 1` (4-tap PCF) replaces expensive 7x7 tent filtering at 4K.
         /// - `ScreenSpaceAmbientOcclusion`: Full-res DepthNormals SSAO is very costly at 4K and adds a
         ///   full-scene DepthNormals prepass; gated behind `MM2GameSession.EnableSsao` (default off).
         /// </summary>
         public static void ApplyUrpPerformanceSettings()
         {
             bool enableSsao = MM2GameSession.EnableSsao;
-            ApplyUrpSettingsToAsset(QualitySettings.renderPipeline as UniversalRenderPipelineAsset, enableSsao);
+            int shadowQuality = Mathf.Clamp(MM2GameSession.ShadowQuality, 0, 4);
+
+            ApplyUrpSettingsToAsset(QualitySettings.renderPipeline as UniversalRenderPipelineAsset, enableSsao, shadowQuality);
             if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset gUrp &&
                 gUrp != QualitySettings.renderPipeline)
             {
-                ApplyUrpSettingsToAsset(gUrp, enableSsao);
+                ApplyUrpSettingsToAsset(gUrp, enableSsao, shadowQuality);
+            }
+
+            LightShadows desiredShadows = GetConfiguredMainLightShadows();
+            if (Instance != null && Instance.keyLight != null)
+            {
+                Instance.keyLight.shadows = desiredShadows;
+            }
+            else
+            {
+                Light[] lights = UnityEngine.Object.FindObjectsByType<Light>(FindObjectsSortMode.None);
+                for (int i = 0; i < lights.Length; i++)
+                {
+                    Light l = lights[i];
+                    if (l != null && l.type == LightType.Directional &&
+                        l.name != "MM2_FillLight1" && l.name != "MM2_FillLight2")
+                    {
+                        l.shadows = desiredShadows;
+                    }
+                }
             }
         }
 
-        private static void ApplyUrpSettingsToAsset(UniversalRenderPipelineAsset urp, bool enableSsao)
+        private static void ApplyUrpSettingsToAsset(UniversalRenderPipelineAsset urp, bool enableSsao, int shadowQuality)
         {
             if (urp == null) return;
 
@@ -370,6 +407,45 @@ namespace MM2.Archive
             urp.supportsCameraDepthTexture = false;
             urp.supportsCameraOpaqueTexture = false;
             urp.supportsHDR = false;
+
+            // Shadow quality tiers:
+            //   0 = Off    : 0m distance (relies on MM2UnderCarShadow grounded contact shadows)
+            //   1 = Low    : 1024px, 1 cascade, 90m, hard shadows
+            //   2 = Medium : 2048px, 2 cascades (split 0.28 -> crisp 0..45m near car), 160m, 4-tap soft (Default)
+            //   3 = High   : 2048px, 4 cascades, 240m, soft shadows
+            //   4 = Ultra  : 4096px, 4 cascades, 380m, soft shadows
+            switch (shadowQuality)
+            {
+                case 0:
+                    urp.shadowDistance = 0f;
+                    urp.shadowCascadeCount = 1;
+                    urp.mainLightShadowmapResolution = 512;
+                    break;
+                case 1:
+                    urp.mainLightShadowmapResolution = 1024;
+                    urp.shadowCascadeCount = 1;
+                    urp.shadowDistance = 90f;
+                    break;
+                case 3:
+                    urp.mainLightShadowmapResolution = 2048;
+                    urp.shadowCascadeCount = 4;
+                    urp.cascade4Split = new Vector3(0.08f, 0.22f, 0.50f);
+                    urp.shadowDistance = 240f;
+                    break;
+                case 4:
+                    urp.mainLightShadowmapResolution = 4096;
+                    urp.shadowCascadeCount = 4;
+                    urp.cascade4Split = new Vector3(0.06f, 0.18f, 0.45f);
+                    urp.shadowDistance = 380f;
+                    break;
+                case 2:
+                default:
+                    urp.mainLightShadowmapResolution = 2048;
+                    urp.shadowCascadeCount = 2;
+                    urp.cascade2Split = 0.28f;
+                    urp.shadowDistance = 160f;
+                    break;
+            }
 
             ReadOnlySpan<ScriptableRendererData> renderers = urp.rendererDataList;
             for (int r = 0; r < renderers.Length; r++)
@@ -983,7 +1059,7 @@ namespace MM2.Archive
             {
                 keyLight.color = keyCol;
                 keyLight.intensity = keyIntensity;
-                keyLight.shadows = LightShadows.Soft;
+                keyLight.shadows = GetConfiguredMainLightShadows();
                 keyLight.shadowStrength = shadowStrength;
             }
             if (fillLight1 != null)
