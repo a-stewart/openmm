@@ -938,8 +938,32 @@ namespace MM2.Archive
 
         private Cubemap envReflectionCubemap;
 
+        public void RefreshReflectionSetting()
+        {
+            if (!MM2GameSession.EnableVehicleReflections)
+            {
+                RenderSettings.defaultReflectionMode = DefaultReflectionMode.Skybox;
+                RenderSettings.customReflectionTexture = null;
+                bool isRainy = CurrentWeatherIndex == 3;
+                bool isFoggy = CurrentWeatherIndex == 2;
+                RenderSettings.reflectionIntensity = isRainy ? 0.20f : (isFoggy ? 0.35f : 0.72f);
+                return;
+            }
+
+            int combinedIdx = CurrentWeatherIndex + CurrentTimeOfDayIndex * 4;
+            LightConditionSpec lt = lightSpecs[Mathf.Clamp(combinedIdx, 0, 15)];
+            UpdateEnvironmentReflectionCubemap(CurrentTimeOfDayIndex, CurrentWeatherIndex, lt.KeyColor, lt.AmbientColor);
+        }
+
         private void UpdateEnvironmentReflectionCubemap(int todIdx, int weathIdx, Color keyCol, Color ambCol)
         {
+            if (!MM2GameSession.EnableVehicleReflections)
+            {
+                RenderSettings.defaultReflectionMode = DefaultReflectionMode.Skybox;
+                RenderSettings.customReflectionTexture = null;
+                return;
+            }
+
             const int Size = 32;
             if (envReflectionCubemap == null)
             {

@@ -192,6 +192,7 @@ namespace MM2.UI
         public bool EnableLiveMenuBackground = false;
         public bool ShowFpsCounter = false;
         public bool EnableDebugMode = false;
+        public bool EnableVehicleReflections = false;
         public int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
     }
 
@@ -230,6 +231,7 @@ namespace MM2.UI
         public static bool EnableLiveMenuBackground = false;
         public static bool ShowFpsCounter = false;
         public static bool EnableDebugMode = false;
+        public static bool EnableVehicleReflections = false;
         public static int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
         public static int SavedDisplayIndex = -1;
         public static string SavedDisplayName = "";
@@ -322,6 +324,7 @@ namespace MM2.UI
                         EnableLiveMenuBackground = data.EnableLiveMenuBackground;
                         ShowFpsCounter = data.ShowFpsCounter;
                         EnableDebugMode = data.EnableDebugMode;
+                        EnableVehicleReflections = data.EnableVehicleReflections;
                         PhysicsEngine = Mathf.Clamp(data.PhysicsEngine, 0, 1);
                         SavedDisplayIndex = data.DisplayIndex;
                         SavedDisplayName = data.DisplayName ?? "";
@@ -378,6 +381,7 @@ namespace MM2.UI
                     EnableLiveMenuBackground = EnableLiveMenuBackground,
                     ShowFpsCounter = ShowFpsCounter,
                     EnableDebugMode = EnableDebugMode,
+                    EnableVehicleReflections = EnableVehicleReflections,
                     PhysicsEngine = Mathf.Clamp(PhysicsEngine, 0, 1)
                 };
                 string json = JsonUtility.ToJson(data, true);
@@ -707,6 +711,7 @@ namespace MM2.UI
         private Text txtLiveUiCheckMark;
         private Image imgFpsCheckboxBox;
         private Image imgDebugCheckboxBox;
+        private Image imgVehicleReflectionsCheckboxBox;
         private Text txtOptionsBottomHelp;
         private readonly List<DisplayInfo> availableDisplays = new List<DisplayInfo>();
         private string[] displayLabels = { "1: Display 1" };
@@ -3948,12 +3953,13 @@ namespace MM2.UI
                 "• Window Mode: Switch between Fullscreen Window, Exclusive Fullscreen, or Windowed.\n\n" +
                 "• Physics Engine: Choose between Open Madness Arcade (WheelCollider + assists) or Authentic MM2 (AGE brush-tire & raycast suspension).\n\n" +
                 "• Live UI Background: Renders a real-time 3D scene behind the menus instead of the static backdrop.\n\n" +
-                "• Show FPS Counter: Displays a real-time frames-per-second counter during gameplay.",
+                "• Show FPS Counter: Displays a real-time frames-per-second counter during gameplay.\n\n" +
+                "• Glossy Vehicle Reflections: Enables sky-horizon reflection cubemaps and clearcoat paint shine on vehicles.",
                 24f,
-                90f,
+                84f,
                 640f,
-                580f,
-                25,
+                600f,
+                23,
                 TextAnchor.UpperLeft,
                 bodyWhite,
                 fontUIBold
@@ -4166,6 +4172,44 @@ namespace MM2.UI
             {
                 CloseActiveDropdown();
                 ToggleDebugMode();
+            });
+
+            // 5d. Checkbox: Enable / Disable Glossy Vehicle Reflections (Disabled by default)
+            GameObject reflChkRow = CreateUIObject("Row_ToggleVehicleReflections", parent);
+            SetTopLeftRect(reflChkRow.GetComponent<RectTransform>(), 910f, 792f, 860f, 64f);
+            Image reflRowHit = reflChkRow.AddComponent<Image>();
+            reflRowHit.color = new Color(0f, 0f, 0f, 0f);
+
+            imgVehicleReflectionsCheckboxBox = CreateSpriteImage(
+                "Box_VehicleReflectionsCheckbox",
+                reflChkRow.transform,
+                MM2GameSession.EnableVehicleReflections ? spCheckboxCheckedGreen : spCheckboxUnchecked,
+                0f,
+                6f,
+                52f,
+                52f
+            );
+            imgVehicleReflectionsCheckboxBox.raycastTarget = false;
+
+            CreateShadowLabel(
+                "Lbl_VehicleReflectionsCheckbox",
+                reflChkRow.transform,
+                "GLOSSY VEHICLE REFLECTIONS",
+                74f,
+                4f,
+                760f,
+                56f,
+                36,
+                TextAnchor.MiddleLeft,
+                Color.white
+            );
+
+            Button reflChkBtn = reflChkRow.AddComponent<Button>();
+            reflChkBtn.targetGraphic = reflRowHit;
+            reflChkBtn.onClick.AddListener(() =>
+            {
+                CloseActiveDropdown();
+                ToggleVehicleReflections();
             });
 
             // 6. Bottom-Left Navigation on Right Side: [ <-- BACK ]
@@ -4594,6 +4638,24 @@ namespace MM2.UI
             }
         }
 
+        private void ToggleVehicleReflections()
+        {
+            MM2GameSession.EnableVehicleReflections = !MM2GameSession.EnableVehicleReflections;
+            MM2GameSession.SaveSettings();
+            if (MM2EnvironmentManager.Instance != null)
+            {
+                MM2EnvironmentManager.Instance.RefreshReflectionSetting();
+            }
+            RebuildTurntableCarModel();
+            RefreshOptionsUI();
+            if (txtOptionsBottomHelp != null)
+            {
+                txtOptionsBottomHelp.text = MM2GameSession.EnableVehicleReflections
+                    ? "Glossy vehicle reflections enabled (saved to settings.json)."
+                    : "Glossy vehicle reflections disabled (saved to settings.json).";
+            }
+        }
+
         private void RefreshOptionsUI()
         {
             if (txtDisplayValue != null && idxDisplay >= 0 && idxDisplay < displayLabels.Length)
@@ -4637,6 +4699,10 @@ namespace MM2.UI
             if (imgDebugCheckboxBox != null)
             {
                 imgDebugCheckboxBox.sprite = MM2GameSession.EnableDebugMode ? spCheckboxCheckedGreen : spCheckboxUnchecked;
+            }
+            if (imgVehicleReflectionsCheckboxBox != null)
+            {
+                imgVehicleReflectionsCheckboxBox.sprite = MM2GameSession.EnableVehicleReflections ? spCheckboxCheckedGreen : spCheckboxUnchecked;
             }
         }
 

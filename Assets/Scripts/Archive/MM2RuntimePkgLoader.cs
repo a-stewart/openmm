@@ -1647,7 +1647,8 @@ namespace MM2.Archive
                 }
             }
 
-            string cacheKey = $"{pkg.BaseName}|{texName}|{entry.DiffuseColor.r}_{entry.DiffuseColor.g}_{entry.DiffuseColor.b}_{entry.DiffuseColor.a}|{entry.Shininess:F2}|{(isLightChunk ? 1 : 0)}";
+            bool glossyReflections = MM2.UI.MM2GameSession.EnableVehicleReflections;
+            string cacheKey = $"{pkg.BaseName}|{texName}|{entry.DiffuseColor.r}_{entry.DiffuseColor.g}_{entry.DiffuseColor.b}_{entry.DiffuseColor.a}|{entry.Shininess:F2}|{(isLightChunk ? 1 : 0)}|{(glossyReflections ? 1 : 0)}";
             if (MaterialCache.TryGetValue(cacheKey, out Material cached) && cached != null)
             {
                 return cached;
@@ -1772,35 +1773,44 @@ namespace MM2.Archive
 
                 if (!isGlowSprite)
                 {
-                    bool isMattePart = lowerTex.Contains("tire") || lowerTex.Contains("pneu") ||
-                                       lowerTex.Contains("bottom") || lowerTex.Contains("undercarriage") ||
-                                       lowerTex.Contains("interior") || lowerTex.Contains("driver") ||
-                                       lowerTex.Contains("_dmg") || lowerTex.Contains("shadow") || lowerTex.Contains("shdw");
-                    bool isChromeOrRim = lowerTex.Contains("chrome") || lowerTex.Contains("rim") ||
-                                         lowerTex.Contains("jante") || lowerTex.Contains("wheel") || lowerTex.Contains("whl");
-
                     float smoothness;
-                    float metallic;
-                    if (isMattePart)
+                    float metallic = 0.0f;
+                    if (glossyReflections)
                     {
-                        smoothness = 0.12f;
-                        metallic = 0.0f;
-                    }
-                    else if (isGlassSurface)
-                    {
-                        smoothness = 0.88f;
-                        metallic = 0.10f;
-                    }
-                    else if (isChromeOrRim)
-                    {
-                        smoothness = 0.82f;
-                        metallic = 0.62f;
+                        bool isMattePart = lowerTex.Contains("tire") || lowerTex.Contains("pneu") ||
+                                           lowerTex.Contains("bottom") || lowerTex.Contains("undercarriage") ||
+                                           lowerTex.Contains("interior") || lowerTex.Contains("driver") ||
+                                           lowerTex.Contains("_dmg") || lowerTex.Contains("shadow") || lowerTex.Contains("shdw");
+                        bool isChromeOrRim = lowerTex.Contains("chrome") || lowerTex.Contains("rim") ||
+                                             lowerTex.Contains("jante") || lowerTex.Contains("wheel") || lowerTex.Contains("whl");
+
+                        if (isMattePart)
+                        {
+                            smoothness = 0.12f;
+                            metallic = 0.0f;
+                        }
+                        else if (isGlassSurface)
+                        {
+                            smoothness = 0.88f;
+                            metallic = 0.10f;
+                        }
+                        else if (isChromeOrRim)
+                        {
+                            smoothness = 0.82f;
+                            metallic = 0.62f;
+                        }
+                        else
+                        {
+                            // Glossy automotive clearcoat sheen that picks up the URP sky/horizon reflection cubemap
+                            smoothness = Mathf.Clamp(Mathf.Max(entry.Shininess * 0.92f, 0.58f), 0.55f, 0.84f);
+                            metallic = 0.22f;
+                        }
                     }
                     else
                     {
-                        // Glossy automotive clearcoat sheen that picks up the URP sky/horizon reflection cubemap
-                        smoothness = Mathf.Clamp(Mathf.Max(entry.Shininess * 0.92f, 0.58f), 0.55f, 0.84f);
-                        metallic = 0.22f;
+                        smoothness = (lowerTex.Contains("tire") || lowerTex.Contains("pneu") || lowerTex.Contains("bottom") || lowerTex.Contains("undercarriage"))
+                            ? 0.1f
+                            : Mathf.Clamp(entry.Shininess * 0.85f, 0.25f, 0.72f);
                     }
 
                     if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", smoothness);
