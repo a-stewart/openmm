@@ -1907,17 +1907,17 @@ namespace MM2.Archive
             MM2RuntimeDecoders.DecodedTextureInfo texInfo = default;
             if (!string.IsNullOrEmpty(texName))
             {
+                // Always use LoadTexture (3D PKG UV orientation) rather than LoadUiTexture, because
+                // LoadUiTexture flips .tga files vertically for 2D Unity UI sprites and turns mod
+                // .tga dashboards (steering wheel, dash panel, gauges) upside down.
                 texInfo = MM2RuntimeDecoders.LoadTexture(texName);
-                Texture2D uiTex = MM2RuntimeDecoders.LoadUiTexture(texName);
-                if (uiTex != null)
-                {
-                    texInfo.Texture = uiTex;
-                }
             }
 
             if (texInfo.Texture != null)
             {
                 texInfo.Texture.wrapMode = TextureWrapMode.Clamp;
+                texInfo.Texture.wrapModeU = TextureWrapMode.Clamp;
+                texInfo.Texture.wrapModeV = TextureWrapMode.Clamp;
                 mat.mainTexture = texInfo.Texture;
                 if (mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", texInfo.Texture);
                 if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", texInfo.Texture);

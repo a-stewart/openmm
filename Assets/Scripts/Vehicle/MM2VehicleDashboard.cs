@@ -474,21 +474,21 @@ namespace MM2.Vehicle
                 string texName = dashPkg.Shaders[sIdx].TextureName;
                 if (string.IsNullOrEmpty(texName)) continue;
 
-                Texture2D uiTex = MM2RuntimeDecoders.LoadUiTexture(texName);
-                if (uiTex == null)
-                {
-                    uiTex = MM2RuntimeDecoders.LoadTexture(texName).Texture;
-                }
-                if (uiTex == null) continue;
+                // Use 3D PKG UV orientation (LoadTexture) so mod .tga gear indicator textures
+                // match the .pkg quad UVs instead of rendering upside down.
+                Texture2D gearTex = MM2RuntimeDecoders.LoadTexture(texName).Texture;
+                if (gearTex == null) continue;
 
-                uiTex.wrapMode = TextureWrapMode.Clamp;
+                gearTex.wrapMode = TextureWrapMode.Clamp;
+                gearTex.wrapModeU = TextureWrapMode.Clamp;
+                gearTex.wrapModeV = TextureWrapMode.Clamp;
                 Material m = new Material(templateMat)
                 {
                     name = $"DashGear_{dashPkg.BaseName}_{texName}",
-                    mainTexture = uiTex
+                    mainTexture = gearTex
                 };
-                if (m.HasProperty("_MainTex")) m.SetTexture("_MainTex", uiTex);
-                if (m.HasProperty("_BaseMap")) m.SetTexture("_BaseMap", uiTex);
+                if (m.HasProperty("_MainTex")) m.SetTexture("_MainTex", gearTex);
+                if (m.HasProperty("_BaseMap")) m.SetTexture("_BaseMap", gearTex);
                 variants[pj] = m;
             }
 
