@@ -891,6 +891,121 @@ namespace MM2.Archive
             RenderSettings.ambientMode = AmbientMode.Flat;
             RenderSettings.ambientLight = ambCol;
             RenderSettings.ambientIntensity = 1.0f;
+
+            UpdateEnvironmentReflectionCubemap(todIdx, weathIdx, keyCol, ambCol);
+        }
+
+        private Cubemap envReflectionCubemap;
+
+        private void UpdateEnvironmentReflectionCubemap(int todIdx, int weathIdx, Color keyCol, Color ambCol)
+        {
+            const int Size = 32;
+            if (envReflectionCubemap == null)
+            {
+                envReflectionCubemap = new Cubemap(Size, TextureFormat.RGBA32, true)
+                {
+                    name = "MM2_VehicleEnvReflectionCubemap",
+                    filterMode = FilterMode.Bilinear
+                };
+            }
+
+            // Pick crisp sky zenith, horizon band, and ground bounce colors per TimeOfDay & Weather
+            Color skyZenith;
+            Color skyHorizon;
+            Color groundCol;
+            float reflIntensity;
+
+            if (todIdx == 0) // Morning
+            {
+                skyZenith = weathIdx >= 2 ? new Color(0.55f, 0.60f, 0.66f) : new Color(0.38f, 0.62f, 0.92f);
+                skyHorizon = weathIdx >= 2 ? new Color(0.72f, 0.75f, 0.78f) : new Color(0.95f, 0.86f, 0.74f);
+                groundCol = new Color(0.24f, 0.25f, 0.27f);
+                reflIntensity = weathIdx >= 2 ? 0.58f : 0.82f;
+            }
+            else if (todIdx == 1) // Noon
+            {
+                skyZenith = weathIdx >= 2 ? new Color(0.50f, 0.55f, 0.60f) : new Color(0.22f, 0.54f, 0.96f);
+                skyHorizon = weathIdx >= 2 ? new Color(0.70f, 0.73f, 0.76f) : new Color(0.84f, 0.92f, 1.00f);
+                groundCol = new Color(0.26f, 0.27f, 0.29f);
+                reflIntensity = weathIdx >= 2 ? 0.62f : 0.90f;
+            }
+            else if (todIdx == 2) // Evening
+            {
+                skyZenith = weathIdx >= 2 ? new Color(0.32f, 0.30f, 0.36f) : new Color(0.22f, 0.28f, 0.52f);
+                skyHorizon = weathIdx >= 2 ? new Color(0.56f, 0.46f, 0.42f) : new Color(1.00f, 0.56f, 0.26f);
+                groundCol = new Color(0.18f, 0.16f, 0.18f);
+                reflIntensity = weathIdx >= 2 ? 0.55f : 0.85f;
+            }
+            else // Night
+            {
+                skyZenith = new Color(0.05f, 0.08f, 0.16f);
+                skyHorizon = new Color(0.24f, 0.26f, 0.36f);
+                groundCol = new Color(0.07f, 0.07f, 0.09f);
+                reflIntensity = 0.55f;
+            }
+
+            Vector3 sunDir = keyLight != null ? -keyLight.transform.forward : new Vector3(0.4f, 0.7f, 0.5f).normalized;
+            float sunBoost = weathIdx == 0 ? 1.0f : (weathIdx == 1 ? 0.45f : 0.12f);
+
+            Color[] facePixels = new Color[Size * Size];
+            CubemapFace[] faces =
+            {
+                CubemapFace.PositiveX, CubemapFace.NegativeX,
+                CubemapFace.PositiveY, CubemapFace.NegativeY,
+                CubemapFace.PositiveZ, CubemapFace.NegativeZ
+            };
+
+            for (int f = 0; f < faces.Length; f++)
+            {
+                CubemapFace face = faces[f];
+                for (int y = 0; y < Size; y++)
+                {
+                    float v = ((y + 0.5f) / Size) * 2f - 1f;
+                    for (int x = 0; x < Size; x++)
+                    {
+                        float u = ((x + 0.5f) / Size) * 2f - 1f;
+                        Vector3 dir = CubemapTexelDirection(face, u, v);
+
+                        Color col;
+                        if (dir.y >= 0f)
+                        {
+                            float t = Mathf.Pow(Mathf.Clamp01(dir.y), 0.55f);
+                            col = Color.Lerp(skyHorizon, skyZenith, t);
+                        }
+                        else
+                        {
+                            float t = Mathf.Clamp01(-dir.y * 3.5f);
+                            col = Color.Lerp(skyHorizon * 0.65f, groundCol, t);
+                        }
+
+                        // Subtle specular sun/moon highlight band for crisp hood & roof reflections
+                        float sunDot = Mathf.Max(0f, Vector3.Dot(dir, sunDir));
+                        float sunGlow = Mathf.Pow(sunDot, 24f) * sunBoost;
+                        col += keyCol * (sunGlow * 0.95f);
+                        col.a = 1f;
+                        facePixels[y * Size + x] = col;
+                    }
+                }
+                envReflectionCubemap.SetPixels(facePixels, face);
+            }
+
+            envReflectionCubemap.Apply(updateMipmaps: true, makeNoLongerReadable: false);
+            RenderSettings.defaultReflectionMode = DefaultReflectionMode.Custom;
+            RenderSettings.customReflectionTexture = envReflectionCubemap;
+            RenderSettings.reflectionIntensity = reflIntensity;
+        }
+
+        private static Vector3 CubemapTexelDirection(CubemapFace face, float u, float v)
+        {
+            switch (face)
+            {
+                case CubemapFace.PositiveX: return new Vector3( 1f, -v, -u).normalized;
+                case CubemapFace.NegativeX: return new Vector3(-1f, -v,  u).normalized;
+                case CubemapFace.PositiveY: return new Vector3( u,  1f,  v).normalized;
+                case CubemapFace.NegativeY: return new Vector3( u, -1f, -v).normalized;
+                case CubemapFace.PositiveZ: return new Vector3( u, -v,  1f).normalized;
+                default:                    return new Vector3(-u, -v, -1f).normalized;
+            }
         }
 
         private void EnsureSceneLights()

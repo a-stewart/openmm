@@ -1265,6 +1265,15 @@ namespace MM2.Archive
                 paintjobIndex
             );
 
+            // Attach or refresh URP-native ground-hugging under-car contact shadow
+            if (targetParent != null)
+            {
+                var shadow = targetParent.GetComponent<MM2.Vehicle.MM2UnderCarShadow>();
+                if (shadow == null) shadow = targetParent.gameObject.AddComponent<MM2.Vehicle.MM2UnderCarShadow>();
+                bool isPlayer = targetParent.GetComponent<MM2.Vehicle.ArcadeVehicleController>() != null;
+                shadow.ConfigureForVehicle(targetParent, isPlayer);
+            }
+
             return true;
         }
 
@@ -1742,10 +1751,39 @@ namespace MM2.Archive
                     if (mat.HasProperty("_EmissionColor")) mat.SetColor("_EmissionColor", Color.white * 1.25f);
                 }
 
-                float smoothness = (lowerTex.Contains("tire") || lowerTex.Contains("pneu") || lowerTex.Contains("bottom") || lowerTex.Contains("undercarriage"))
-                    ? 0.1f
-                    : Mathf.Clamp(entry.Shininess * 0.85f, 0.25f, 0.72f);
+                bool isMattePart = lowerTex.Contains("tire") || lowerTex.Contains("pneu") ||
+                                   lowerTex.Contains("bottom") || lowerTex.Contains("undercarriage") ||
+                                   lowerTex.Contains("interior") || lowerTex.Contains("driver") ||
+                                   lowerTex.Contains("_dmg") || lowerTex.Contains("shadow") || lowerTex.Contains("shdw");
+                bool isChromeOrRim = lowerTex.Contains("chrome") || lowerTex.Contains("rim") ||
+                                     lowerTex.Contains("jante") || lowerTex.Contains("wheel") || lowerTex.Contains("whl");
+
+                float smoothness;
+                float metallic;
+                if (isMattePart)
+                {
+                    smoothness = 0.12f;
+                    metallic = 0.0f;
+                }
+                else if (isGlassSurface)
+                {
+                    smoothness = 0.88f;
+                    metallic = 0.10f;
+                }
+                else if (isChromeOrRim)
+                {
+                    smoothness = 0.82f;
+                    metallic = 0.62f;
+                }
+                else
+                {
+                    // Glossy automotive clearcoat sheen that picks up the URP sky/horizon reflection cubemap
+                    smoothness = Mathf.Clamp(Mathf.Max(entry.Shininess * 0.92f, 0.58f), 0.55f, 0.84f);
+                    metallic = 0.22f;
+                }
+
                 if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", smoothness);
+                if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", metallic);
             }
             else
             {
