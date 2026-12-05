@@ -653,9 +653,18 @@ namespace MM2.Vehicle
 
             MM2RuntimePkgLoader.ApplyDamageZonesToHierarchy(transform, ActiveDamageZoneMask);
 
-            // Normalized impact severity (0..1) for audio selection
+            // Normalized impact severity (0..1) for audio and collision VFX selection
             float impactSeverity01 = Mathf.Clamp01(damageDelta / (MaxDamage * 0.10f));
             PlayImpactSound(impactSeverity01);
+
+            if (!isProp && impactSeverity01 >= 0.30f)
+            {
+                MM2CollisionEffects.EmitDebrisFlecks(hitWorldPoint, hitWorldNormal, preStepVelocity, impactSeverity01);
+            }
+            if (!isProp && impactSeverity01 >= 0.48f)
+            {
+                MM2CollisionEffects.EmitGlassShards(hitWorldPoint + hitWorldNormal * 0.12f, hitWorldNormal + preStepVelocity.normalized * 0.35f, effectiveSpeedMps * 0.7f, Mathf.RoundToInt(Mathf.Lerp(8f, 18f, impactSeverity01)), 0.30f);
+            }
 
             // Check if vehicle crossed into Heavy Damage (`MedDamage`)
             bool wasHeavy = IsHeavilyDamaged;

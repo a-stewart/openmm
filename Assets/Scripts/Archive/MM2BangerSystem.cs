@@ -1233,6 +1233,12 @@ namespace MM2.Archive
             if (Spec != null && (Spec.IsGlassOrDoor || Spec.PkgName.Contains("busstop")))
             {
                 SpawnGlassShardBurst(shardParent, hitterCols, hitDir, speed);
+                MM2.Vehicle.MM2CollisionEffects.EmitGlassShards(
+                    transform.position + Vector3.up * 1.1f,
+                    hitDir,
+                    speed,
+                    32,
+                    0.65f);
             }
 
             gameObject.SetActive(false);
