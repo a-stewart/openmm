@@ -4397,6 +4397,7 @@ namespace MM2.Archive
             var raceChunk = new RuntimeDistrictChunk();
             RuntimeDistrictChunk GetRaceChunk(float wx, float wz) => raceChunk;
 
+            string selectedParkedCarPathset = null;
             bool loadedFerryFromRacePathset = false;
             if (!string.IsNullOrEmpty(raceStem))
             {
@@ -4433,7 +4434,7 @@ namespace MM2.Archive
                 string parkedCarPathset = $"race/{spec.RaceDir}/{spec.MapName}_parkedcar_{raceStem}.pathset";
                 if (MM2ArchiveSystem.FileExists(parkedCarPathset))
                 {
-                    ExpandPropsPathset(parkedCarPathset, GetRaceChunk, raceBangers.transform);
+                    selectedParkedCarPathset = parkedCarPathset;
                 }
 
                 string ferryRacePathset = $"race/{spec.RaceDir}/{spec.MapName}_ferry_{raceStem}.pathset";
@@ -4444,13 +4445,37 @@ namespace MM2.Archive
                 }
             }
 
+            if (string.IsNullOrEmpty(selectedParkedCarPathset))
+            {
+                string defaultParkedCarPathset = $"race/{spec.RaceDir}/{spec.MapName}_parkedcar.pathset";
+                if (MM2ArchiveSystem.FileExists(defaultParkedCarPathset))
+                {
+                    selectedParkedCarPathset = defaultParkedCarPathset;
+                }
+            }
+
+            // Spawn animated ambient bay/river vessels (ferries, sailboats, tugs, water taxis, sailboards)
+            GameObject maritimeRoot = new GameObject("MM2_AmbientMaritime");
+            maritimeRoot.transform.SetParent(raceRoot.transform, false);
+            int maritimeSeed = (spec.MapName ?? "city").GetHashCode();
+
             if (!loadedFerryFromRacePathset)
             {
                 string defaultFerryPathset = $"race/{spec.RaceDir}/{spec.MapName}_ferry.pathset";
                 if (MM2ArchiveSystem.FileExists(defaultFerryPathset))
                 {
-                    ExpandPropsPathset(defaultFerryPathset, GetRaceChunk, raceBangers.transform);
+                    MM2AmbientCityLife.SpawnMaritimePathset(defaultFerryPathset, maritimeRoot.transform, isFerryPathset: true, seed: maritimeSeed ^ 0x1357, waterLevelY: CityWaterLevel);
                 }
+            }
+
+            string sailboatPathset = $"race/{spec.RaceDir}/{spec.MapName}_sailboat.pathset";
+            if (MM2ArchiveSystem.FileExists(sailboatPathset))
+            {
+                MM2AmbientCityLife.SpawnMaritimePathset(sailboatPathset, maritimeRoot.transform, isFerryPathset: false, seed: maritimeSeed ^ 0x2468, waterLevelY: CityWaterLevel);
+            }
+            if (maritimeRoot.transform.childCount == 0)
+            {
+                UnityEngine.Object.Destroy(maritimeRoot);
             }
 
             if (raceChunk.VisualByTexture.Count > 0 || raceChunk.ColTriangles.Count > 0)
@@ -4516,6 +4541,11 @@ namespace MM2.Archive
             }
 
             Physics.SyncTransforms();
+
+            if (!string.IsNullOrEmpty(selectedParkedCarPathset))
+            {
+                MM2AmbientCityLife.SpawnParkedCarsFromPathset(selectedParkedCarPathset, raceRoot.transform, spec.MapName);
+            }
         }
 
         private static void ExpandPropsPathset(
