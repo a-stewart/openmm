@@ -49,8 +49,10 @@ namespace MM2.CameraSystem
             cachedCamera = GetComponent<Camera>();
             if (cachedCamera != null)
             {
-                defaultNearClip = Mathf.Max(0.15f, cachedCamera.nearClipPlane);
+                // Keep Chase/Bumper nearClip >= 0.45m to maximize depth-buffer precision on OpenGL backends
+                defaultNearClip = Mathf.Max(0.45f, cachedCamera.nearClipPlane);
                 defaultFov = cachedCamera.fieldOfView;
+                cachedCamera.nearClipPlane = defaultNearClip;
                 cameraDefaultsCaptured = true;
             }
         }

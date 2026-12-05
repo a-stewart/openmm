@@ -755,9 +755,9 @@ namespace MM2.Archive
             {
                 cam.clearFlags = CameraClearFlags.SolidColor;
                 cam.backgroundColor = activeFogColor;
-                if (cam.farClipPlane < 12000f)
+                if (cam.farClipPlane < 2500f || cam.farClipPlane > 3500f)
                 {
-                    cam.farClipPlane = 12000f;
+                    cam.farClipPlane = 3500f;
                 }
             }
         }

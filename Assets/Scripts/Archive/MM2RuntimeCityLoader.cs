@@ -2811,6 +2811,10 @@ namespace MM2.Archive
                     roomElements.Add(el);
                 }
 
+                // Resolve coplanar PSDL Facade/Sliver wall overlaps within the same room by nudging the
+                // overlapping ground-floor sliver (or duplicate facade) 3.5 cm toward the room/street center.
+                ResolveCoplanarRoomWallOverlaps(roomElements, roomCx, roomCz);
+
                 for (int eIdx = 0; eIdx < roomElements.Count; eIdx++)
                 {
                     PsdlElement el = roomElements[eIdx];
@@ -4260,6 +4264,34 @@ namespace MM2.Archive
                    tName.Equals("checkpointstand", StringComparison.OrdinalIgnoreCase);
         }
 
+        private const string BackfaceCulledBucketSuffix = "|cullback";
+
+        private static bool IsDoubleSidedSheetTexture(string tName)
+        {
+            if (string.IsNullOrEmpty(tName)) return false;
+
+            return tName.IndexOf("tree", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   tName.IndexOf("palm", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   tName.IndexOf("bush", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   tName.IndexOf("hedge", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   tName.IndexOf("leaf", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   tName.IndexOf("foliage", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   tName.IndexOf("plant", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   tName.IndexOf("fence", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   tName.IndexOf("rail", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   tName.IndexOf("wire", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   tName.IndexOf("cable", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   tName.IndexOf("chain", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   tName.IndexOf("grate", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   tName.IndexOf("truss", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   tName.IndexOf("lattice", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   tName.IndexOf("scaffold", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   tName.IndexOf("awning", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   tName.IndexOf("canopy", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   tName.IndexOf("glass", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   tName.IndexOf("flag", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         private static Material GetOrCreateCityMaterial(
             string tName,
             Shader urpLit,
@@ -4272,14 +4304,25 @@ namespace MM2.Archive
                 urpLit = Shader.Find("Universal Render Pipeline/Lit");
                 if (urpLit == null) urpLit = Shader.Find("Standard");
             }
-            m = new Material(urpLit) { name = $"Mat_City_{tName}" };
-            bool cullBackfaces = ShouldCullCityBackfaces(tName);
-            if (m.HasProperty("_Cull")) m.SetFloat("_Cull", cullBackfaces ? 2f : 0f);
+
+            bool requestBackfaceCull = false;
+            string baseTexName = tName;
+            if (!string.IsNullOrEmpty(tName) &&
+                tName.EndsWith(BackfaceCulledBucketSuffix, StringComparison.Ordinal))
+            {
+                requestBackfaceCull = true;
+                baseTexName = tName.Substring(0, tName.Length - BackfaceCulledBucketSuffix.Length);
+            }
+
+            m = new Material(urpLit) { name = requestBackfaceCull ? $"Mat_City_{baseTexName}_Cull" : $"Mat_City_{baseTexName}" };
+            bool forceCullBackfaces = ShouldCullCityBackfaces(baseTexName);
+            bool enableCullBackfaces = forceCullBackfaces || (requestBackfaceCull && !IsDoubleSidedSheetTexture(baseTexName));
+            if (m.HasProperty("_Cull")) m.SetFloat("_Cull", enableCullBackfaces ? 2f : 0f);
             if (m.HasProperty("_Smoothness")) m.SetFloat("_Smoothness", 0.08f);
 
-            if (tName.StartsWith("__color_", StringComparison.OrdinalIgnoreCase) && tName.Length >= 14)
+            if (baseTexName.StartsWith("__color_", StringComparison.OrdinalIgnoreCase) && baseTexName.Length >= 14)
             {
-                string hex = tName.Substring(8);
+                string hex = baseTexName.Substring(8);
                 if (hex.Length >= 6 &&
                     int.TryParse(hex.Substring(0, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int r) &&
                     int.TryParse(hex.Substring(2, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int g) &&
@@ -4297,6 +4340,7 @@ namespace MM2.Archive
                     if (a < 250)
                     {
                         // Semi-transparent untextured meshes (e.g. Bay Bridge suspension cable fans at ~13% alpha)
+                        if (m.HasProperty("_Cull")) m.SetFloat("_Cull", 0f);
                         m.SetFloat("_Surface", 1f);
                         m.SetFloat("_Blend", 0f);
                         m.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
@@ -4315,19 +4359,20 @@ namespace MM2.Archive
                     }
                 }
                 cityMatCache[tName] = m;
-                MM2EnvironmentManager.RegisterDynamicMaterial(m, tName);
+                MM2EnvironmentManager.RegisterDynamicMaterial(m, baseTexName);
                 return m;
             }
 
-            var texInfo = MM2RuntimeDecoders.LoadTexture(tName);
+            var texInfo = MM2RuntimeDecoders.LoadTexture(baseTexName);
             if (texInfo.Texture != null)
             {
                 m.mainTexture = texInfo.Texture;
                 if (m.HasProperty("_BaseMap")) m.SetTexture("_BaseMap", texInfo.Texture);
 
-                bool isGlass = tName.IndexOf("glass", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool isGlass = baseTexName.IndexOf("glass", StringComparison.OrdinalIgnoreCase) >= 0;
                 if (isGlass)
                 {
+                    if (m.HasProperty("_Cull")) m.SetFloat("_Cull", 0f);
                     Color glassCol = new Color(0.92f, 0.97f, 1.0f, texInfo.HasAlpha ? 0.72f : 0.48f);
                     if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", glassCol);
                     m.color = glassCol;
@@ -4350,6 +4395,9 @@ namespace MM2.Archive
                 }
                 else if (texInfo.HasAlpha)
                 {
+                    // Alpha-cutout textures (foliage, fences, bridge trusses, grates, signs) stay double-sided
+                    // unless explicitly listed in ShouldCullCityBackfaces (e.g. banners/signs with separate back faces).
+                    if (!forceCullBackfaces && m.HasProperty("_Cull")) m.SetFloat("_Cull", 0f);
                     m.SetFloat("_Surface", 0f);
                     m.SetFloat("_AlphaClip", 1f);
                     m.SetFloat("_Cutoff", 0.35f);
@@ -4359,7 +4407,7 @@ namespace MM2.Archive
                 }
             }
             cityMatCache[tName] = m;
-            MM2EnvironmentManager.RegisterDynamicMaterial(m, tName);
+            MM2EnvironmentManager.RegisterDynamicMaterial(m, baseTexName);
             return m;
         }
 
@@ -5977,10 +6025,13 @@ namespace MM2.Archive
                 bool isWaterTex = IsWaterSurfaceTexture(tName);
                 bool addSecCollider = addCollider && !isBridgeUnderside && !isWaterTex;
 
-                if (!chunk.VisualByTexture.TryGetValue(tName, out RuntimeSubmeshBucket bucket))
+                // Solid opaque city .pkg buildings/landmarks have consistent outward winding;
+                // backface-culling them prevents zero-thickness interior back-walls from Z-fighting with exterior facades.
+                string bucketKey = (!isFoliageTex && !isWaterTex) ? (tName + BackfaceCulledBucketSuffix) : tName;
+                if (!chunk.VisualByTexture.TryGetValue(bucketKey, out RuntimeSubmeshBucket bucket))
                 {
                     bucket = new RuntimeSubmeshBucket();
-                    chunk.VisualByTexture[tName] = bucket;
+                    chunk.VisualByTexture[bucketKey] = bucket;
                 }
 
                 int baseV = bucket.Positions.Count;
@@ -6299,7 +6350,8 @@ namespace MM2.Archive
             Vector3[] normals,
             Vector2[] sdlUVs,
             List<int> tris,
-            bool addCollider
+            bool addCollider,
+            bool cullBackfaces = false
         )
         {
             if (tris == null || tris.Count == 0) return;
@@ -6319,10 +6371,11 @@ namespace MM2.Archive
                 for (int i = 0; i < tris.Count; i++) chunk.ColTriangles.Add(baseC + tris[i]);
             }
 
-            if (!chunk.VisualByTexture.TryGetValue(tName, out RuntimeSubmeshBucket bucket))
+            string bucketKey = (cullBackfaces && !isWater) ? (tName + BackfaceCulledBucketSuffix) : tName;
+            if (!chunk.VisualByTexture.TryGetValue(bucketKey, out RuntimeSubmeshBucket bucket))
             {
                 bucket = new RuntimeSubmeshBucket();
-                chunk.VisualByTexture[tName] = bucket;
+                chunk.VisualByTexture[bucketKey] = bucket;
             }
 
             int baseV = bucket.Positions.Count;
@@ -6404,6 +6457,79 @@ namespace MM2.Archive
             AddSubmeshToChunk(chunk, getTex, tid, pos, norms, uvs, tris, true);
         }
 
+        private static void ResolveCoplanarRoomWallOverlaps(List<PsdlElement> roomElements, float roomCxUnity, float roomCzUnity)
+        {
+            if (roomElements == null || roomElements.Count < 2) return;
+
+            for (int i = 0; i < roomElements.Count; i++)
+            {
+                PsdlElement a = roomElements[i];
+                if (a.Type != 3 && a.Type != 11) continue;
+                float aBot = a.Type == 11 ? a.Bottom : Mathf.Min(a.Left.y, a.Right.y);
+                float aTop = a.Type == 11 ? a.Top : a.Height;
+                if (aTop <= aBot + 0.02f) continue;
+
+                float adx = a.Right.x - a.Left.x;
+                float adz = a.Right.z - a.Left.z;
+                float alen = Mathf.Sqrt(adx * adx + adz * adz);
+                if (alen < 0.05f) continue;
+                float aux = adx / alen;
+                float auz = adz / alen;
+                // Deterministic outward front normal in AGE space (matches BuildPsdlFacade / BuildPsdlSliver front face)
+                float anx = -auz;
+                float anz = aux;
+
+                int overlapTier = 0;
+                for (int j = 0; j < roomElements.Count; j++)
+                {
+                    if (i == j) continue;
+                    PsdlElement b = roomElements[j];
+                    if (b.Type != 3 && b.Type != 11) continue;
+
+                    float bBot = b.Type == 11 ? b.Bottom : Mathf.Min(b.Left.y, b.Right.y);
+                    float bTop = b.Type == 11 ? b.Top : b.Height;
+                    if (Mathf.Min(aTop, bTop) <= Mathf.Max(aBot, bBot) + 0.02f) continue;
+
+                    float bdx = b.Right.x - b.Left.x;
+                    float bdz = b.Right.z - b.Left.z;
+                    float blen = Mathf.Sqrt(bdx * bdx + bdz * bdz);
+                    if (blen < 0.05f) continue;
+
+                    // Opposite-facing coplanar party walls are cleanly separated by backface culling;
+                    // resolve coplanar same-direction overlaps (both exact-endpoint and partial-span).
+                    float dirDot = (bdx * aux + bdz * auz) / blen;
+                    if (dirDot < 0.985f) continue;
+
+                    float d0 = Mathf.Abs((b.Left.x - a.Left.x) * anx + (b.Left.z - a.Left.z) * anz);
+                    float d1 = Mathf.Abs((b.Right.x - a.Left.x) * anx + (b.Right.z - a.Left.z) * anz);
+                    if (d0 > 0.08f || d1 > 0.08f) continue;
+
+                    float t0 = (b.Left.x - a.Left.x) * aux + (b.Left.z - a.Left.z) * auz;
+                    float t1 = (b.Right.x - a.Left.x) * aux + (b.Right.z - a.Left.z) * auz;
+                    float horizOverlap = Mathf.Min(alen, Mathf.Max(t0, t1)) - Mathf.Max(0f, Mathf.Min(t0, t1));
+                    if (horizOverlap < 0.15f) continue;
+
+                    // Prefer nudging Slivers in front of Facades; for same-type overlaps, nudge the shorter (or later) wall
+                    if (a.Type == 3 && b.Type == 11)
+                    {
+                        overlapTier = Mathf.Max(overlapTier, 1);
+                    }
+                    else if (a.Type == b.Type && (alen < blen - 0.1f || (Mathf.Abs(alen - blen) <= 0.1f && i > j)))
+                    {
+                        overlapTier = Mathf.Max(overlapTier, 1);
+                    }
+                }
+
+                if (overlapTier > 0)
+                {
+                    float bias = 0.035f * overlapTier;
+                    a.Left = new Vector3(a.Left.x + anx * bias, a.Left.y, a.Left.z + anz * bias);
+                    a.Right = new Vector3(a.Right.x + anx * bias, a.Right.y, a.Right.z + anz * bias);
+                    roomElements[i] = a;
+                }
+            }
+        }
+
         private static void BuildPsdlFacade(
             RuntimeDistrictChunk chunk,
             Func<int, string> getTex,
@@ -6427,7 +6553,7 @@ namespace MM2.Archive
             var norms = new[] { n, n, n, n };
             var uvs = new[] { new Vector2(ut, vt), new Vector2(0f, vt), new Vector2(0f, 0f), new Vector2(ut, 0f) };
             var tris = new List<int> { 0, 1, 2, 0, 2, 3 };
-            AddSubmeshToChunk(chunk, getTex, tid, pos, norms, uvs, tris, true);
+            AddSubmeshToChunk(chunk, getTex, tid, pos, norms, uvs, tris, true, cullBackfaces: true);
         }
 
         private static void BuildPsdlSliver(
@@ -6477,7 +6603,7 @@ namespace MM2.Archive
                 uvs = new[] { new Vector2(u, v2), new Vector2(0f, v1), new Vector2(0f, 0f), new Vector2(u, 0f) };
                 tris = new List<int> { 0, 1, 2, 0, 2, 3 };
             }
-            AddSubmeshToChunk(chunk, getTex, tid, pos, norms, uvs, tris, true);
+            AddSubmeshToChunk(chunk, getTex, tid, pos, norms, uvs, tris, true, cullBackfaces: true);
         }
 
         private static void BuildPsdlWalkway(RuntimeDistrictChunk chunk, Func<int, string> getTex, int tid, Vector3[] ev)
@@ -7392,9 +7518,9 @@ namespace MM2.Archive
         private void Start()
         {
             Camera cam = Camera.main;
-            if (cam != null && cam.farClipPlane < 12000f)
+            if (cam != null && cam.farClipPlane > 3500f)
             {
-                cam.farClipPlane = 12000f;
+                cam.farClipPlane = 3500f;
             }
         }
 
@@ -7403,9 +7529,9 @@ namespace MM2.Archive
             Camera cam = Camera.main;
             if (cam == null) return;
 
-            if (cam.farClipPlane < 12000f)
+            if (cam.farClipPlane < 2500f || cam.farClipPlane > 3500f)
             {
-                cam.farClipPlane = 12000f;
+                cam.farClipPlane = 3500f;
             }
 
             Vector3 cPos = cam.transform.position;
