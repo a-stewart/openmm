@@ -38,6 +38,9 @@ namespace MM2.Vehicle
         private float handbrakeSpinSign;
         private Vector3 handbrakeEntryForward;
         private float cachedWeatherFriction = 1f;
+        private readonly VehicleWheelContact[] wheelContacts = new VehicleWheelContact[4];
+        private readonly float[] prevWheelLocalY = new float[4];
+        private readonly bool[] prevWheelGrounded = new bool[4];
 
         private WheelCollider FL => ctx != null ? ctx.WheelColliders[0] : null;
         private WheelCollider FR => ctx != null ? ctx.WheelColliders[1] : null;
@@ -195,6 +198,50 @@ namespace MM2.Vehicle
             bool isReversing = !(input.Throttle > 0.05f || forwardSpeed > 0.25f) &&
                                (forwardSpeed < -0.45f || (forwardSpeed <= 0.25f && input.Throttle < -0.05f));
 
+            float smokeIntensity = Mathf.Clamp01(Mathf.Max(launchIntensity, driftIntensity));
+            bool hardBraking = forwardSpeed > 4.5f && input.Throttle < -0.45f;
+            float invDt = 1f / Mathf.Max(dt, 0.005f);
+            for (int i = 0; i < 4; i++)
+            {
+                WheelCollider col = ctx.WheelColliders[i];
+                if (col != null && col.enabled && col.GetGroundHit(out WheelHit hit))
+                {
+                    col.GetWorldPose(out Vector3 wheelWorldPos, out _);
+                    float localY = tf.InverseTransformPoint(wheelWorldPos).y;
+                    float compRate = prevWheelGrounded[i]
+                        ? Mathf.Max(0f, (localY - prevWheelLocalY[i]) * invDt)
+                        : Mathf.Max(0f, -Vector3.Dot(rb.linearVelocity, hit.normal));
+                    prevWheelLocalY[i] = localY;
+                    prevWheelGrounded[i] = true;
+
+                    float colSlip = Mathf.Max(Mathf.Abs(hit.sidewaysSlip) * 0.85f, Mathf.Abs(hit.forwardSlip) * 0.65f);
+                    float wheelSlip = i >= 2
+                        ? Mathf.Max(smokeIntensity, colSlip)
+                        : Mathf.Max(driftIntensity * 0.65f, colSlip);
+                    if (hardBraking)
+                    {
+                        wheelSlip = Mathf.Max(wheelSlip, Mathf.Clamp01((speedMph - 10f) / 30f) * 0.72f);
+                    }
+
+                    float wWidth = ctx.WheelMounts[i].Width > 0.05f ? ctx.WheelMounts[i].Width : 0.26f;
+                    wheelContacts[i] = new VehicleWheelContact
+                    {
+                        Grounded = true,
+                        WorldPoint = hit.point,
+                        WorldNormal = hit.normal.sqrMagnitude > 0.01f ? hit.normal.normalized : Vector3.up,
+                        Width = Mathf.Clamp(wWidth, 0.16f, 0.55f),
+                        SlipIntensity = Mathf.Clamp01(wheelSlip),
+                        CompressionRate = compRate,
+                        HitCollider = hit.collider
+                    };
+                }
+                else
+                {
+                    prevWheelGrounded[i] = false;
+                    wheelContacts[i] = default;
+                }
+            }
+
             telemetry = new VehiclePhysicsTelemetry
             {
                 SpeedMph = speedMph,
@@ -207,8 +254,19 @@ namespace MM2.Vehicle
                 GroundedWheels = grounded,
                 RearLeftGrounded = rlGrounded,
                 RearRightGrounded = rrGrounded,
-                TireSmokeIntensity = Mathf.Clamp01(Mathf.Max(launchIntensity, driftIntensity))
+                TireSmokeIntensity = smokeIntensity
             };
+        }
+
+        public bool TryGetWheelContact(int wheelIndex, out VehicleWheelContact contact)
+        {
+            if (wheelIndex < 0 || wheelIndex >= 4)
+            {
+                contact = default;
+                return false;
+            }
+            contact = wheelContacts[wheelIndex];
+            return contact.Grounded;
         }
 
         public void SyncWheelVisuals(Transform fl, Transform fr, Transform rl, Transform rr)

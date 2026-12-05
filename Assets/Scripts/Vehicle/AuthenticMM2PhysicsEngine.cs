@@ -399,6 +399,38 @@ namespace MM2.Vehicle
             SyncSingleWheelVisual(wheels[3], rr);
         }
 
+        public bool TryGetWheelContact(int wheelIndex, out VehicleWheelContact contact)
+        {
+            if (wheelIndex < 0 || wheelIndex >= 4 || wheels[wheelIndex] == null)
+            {
+                contact = default;
+                return false;
+            }
+
+            AuthenticWheel w = wheels[wheelIndex];
+            if (!w.LastGroundedStatus)
+            {
+                contact = default;
+                return false;
+            }
+
+            float slip = w.MajorlySlipping
+                ? Mathf.Clamp01(Mathf.Max(0.60f, w.LastSlippage))
+                : Mathf.Clamp01((w.LastSlippage - 0.16f) / 0.72f);
+
+            contact = new VehicleWheelContact
+            {
+                Grounded = true,
+                WorldPoint = w.ContactPoint,
+                WorldNormal = w.LastSurfaceNormal.sqrMagnitude > 0.01f ? w.LastSurfaceNormal.normalized : Vector3.up,
+                Width = Mathf.Clamp(w.Width, 0.16f, 0.55f),
+                SlipIntensity = slip,
+                CompressionRate = Mathf.Max(0f, w.SuspensionCompressionRate),
+                HitCollider = w.LastHitCollider
+            };
+            return true;
+        }
+
         private void SyncSingleWheelVisual(AuthenticWheel wheel, Transform mesh)
         {
             if (mesh == null || ctx == null || ctx.Transform == null) return;
@@ -1593,6 +1625,7 @@ namespace MM2.Vehicle
 
             public Vector3 LastSurfaceNormal;
             public Vector3 ContactPoint;
+            public Collider LastHitCollider;
             public Vector3 RearwardsDirection;
             public Vector3 SidewaysDirection;
             public Vector3 WheelSpaceVelocity;
@@ -1665,6 +1698,7 @@ namespace MM2.Vehicle
                 LongForce = 0f;
                 LongForceRadScaled = 0f;
                 LastSlippage = 0f;
+                LastHitCollider = null;
                 AccumulatedForce = Vector3.zero;
                 AccumulatedTorque = Vector3.zero;
                 LocalPosition = Center;
@@ -1766,6 +1800,7 @@ namespace MM2.Vehicle
                     {
                         LastSurfaceNormal = hit.normal;
                         ContactPoint = hit.point;
+                        LastHitCollider = hit.collider;
                         RearwardsDirection = Vector3.Cross(LastSurfaceNormal, wheelRight);
                         if (RearwardsDirection.sqrMagnitude < 0.02f)
                         {
@@ -1782,6 +1817,7 @@ namespace MM2.Vehicle
 
                 if (!IsGrounded)
                 {
+                    LastHitCollider = null;
                     CalcSuspensionForce(-SuspensionExtent, false, 0f, dt);
                     SuspensionForceCopy = CurrentSuspensionForce;
                     return;

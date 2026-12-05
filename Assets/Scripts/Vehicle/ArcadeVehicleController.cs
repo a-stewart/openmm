@@ -101,6 +101,7 @@ namespace MM2.Vehicle
         private bool pendingShiftDown;
         private ParticleSystem tireSmokeRL;
         private ParticleSystem tireSmokeRR;
+        private MM2SkidmarkSystem skidmarkSystem;
 
         // Pluggable physics engine strategy
         private IVehiclePhysicsEngine physicsEngine;
@@ -159,6 +160,19 @@ namespace MM2.Vehicle
 
             EnforceMinimumBaseTune();
             ApplyPhysicsAndWheelTune();
+            EnsureSkidmarkSystem();
+        }
+
+        private void EnsureSkidmarkSystem()
+        {
+            if (skidmarkSystem == null)
+            {
+                skidmarkSystem = GetComponent<MM2SkidmarkSystem>();
+                if (skidmarkSystem == null)
+                {
+                    skidmarkSystem = gameObject.AddComponent<MM2SkidmarkSystem>();
+                }
+            }
         }
 
         private static VehiclePhysicsEngineType GetConfiguredEngineType()
@@ -211,6 +225,10 @@ namespace MM2.Vehicle
             if (physicsEngine != null)
             {
                 physicsEngine.ResetState();
+            }
+            if (skidmarkSystem != null)
+            {
+                skidmarkSystem.BreakAllRibbons();
             }
         }
 

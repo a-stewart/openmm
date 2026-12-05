@@ -59,6 +59,20 @@ namespace MM2.Vehicle
     }
 
     /// <summary>
+    /// Per-wheel ground contact snapshot for skidmarks, wheel particles, and surface/suspension audio.
+    /// </summary>
+    public struct VehicleWheelContact
+    {
+        public bool Grounded;
+        public Vector3 WorldPoint;
+        public Vector3 WorldNormal;
+        public float Width;
+        public float SlipIntensity;     // [0..1] combined longitudinal/lateral slip
+        public float CompressionRate;   // Positive upward suspension compression speed (m/s)
+        public Collider HitCollider;
+    }
+
+    /// <summary>
     /// Read-only telemetry produced each physics step for HUD, audio, camera, and tire smoke.
     /// </summary>
     public struct VehiclePhysicsTelemetry
@@ -125,6 +139,7 @@ namespace MM2.Vehicle
         void RefreshWeatherGrip(float weatherFriction);
         void StepFixed(in VehiclePhysicsInput input, float dt);
         void SyncWheelVisuals(Transform fl, Transform fr, Transform rl, Transform rr);
+        bool TryGetWheelContact(int wheelIndex, out VehicleWheelContact contact);
         void OnVehicleCollision(Collision collision);
     }
 }
