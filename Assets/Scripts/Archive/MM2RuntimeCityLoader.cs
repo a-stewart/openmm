@@ -3457,7 +3457,7 @@ namespace MM2.Archive
                     if (shaders != null && shIdx >= 0 && shIdx < shaders.Count)
                     {
                         Color32 dc = shaders[shIdx].DiffuseColor;
-                        tName = $"__color_{dc.r:x2}{dc.g:x2}{dc.b:x2}";
+                        tName = $"__color_{dc.r:x2}{dc.g:x2}{dc.b:x2}{dc.a:x2}";
                     }
                     else
                     {
@@ -4279,14 +4279,40 @@ namespace MM2.Archive
 
             if (tName.StartsWith("__color_", StringComparison.OrdinalIgnoreCase) && tName.Length >= 14)
             {
-                string hex = tName.Substring(8, 6);
-                if (int.TryParse(hex.Substring(0, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int r) &&
+                string hex = tName.Substring(8);
+                if (hex.Length >= 6 &&
+                    int.TryParse(hex.Substring(0, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int r) &&
                     int.TryParse(hex.Substring(2, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int g) &&
                     int.TryParse(hex.Substring(4, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int b))
                 {
-                    Color c = new Color32((byte)r, (byte)g, (byte)b, 255);
+                    int a = 255;
+                    if (hex.Length >= 8)
+                    {
+                        int.TryParse(hex.Substring(6, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out a);
+                    }
+                    Color c = new Color32((byte)r, (byte)g, (byte)b, (byte)Mathf.Clamp(a, 0, 255));
                     if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", c);
                     m.color = c;
+
+                    if (a < 250)
+                    {
+                        // Semi-transparent untextured meshes (e.g. Bay Bridge suspension cable fans at ~13% alpha)
+                        m.SetFloat("_Surface", 1f);
+                        m.SetFloat("_Blend", 0f);
+                        m.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
+                        m.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
+                        if (m.HasProperty("_SrcBlendAlpha")) m.SetFloat("_SrcBlendAlpha", (float)BlendMode.One);
+                        if (m.HasProperty("_DstBlendAlpha")) m.SetFloat("_DstBlendAlpha", (float)BlendMode.OneMinusSrcAlpha);
+                        m.SetFloat("_ZWrite", 0f);
+                        m.SetFloat("_AlphaClip", 0f);
+                        m.DisableKeyword("_ALPHATEST_ON");
+                        m.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+                        m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                        m.SetOverrideTag("RenderType", "Transparent");
+                        m.SetShaderPassEnabled("DepthOnly", false);
+                        m.SetShaderPassEnabled("ShadowCaster", false);
+                        m.renderQueue = (int)RenderQueue.Transparent;
+                    }
                 }
                 cityMatCache[tName] = m;
                 MM2EnvironmentManager.RegisterDynamicMaterial(m, tName);
@@ -5935,7 +5961,7 @@ namespace MM2.Archive
                     if (shIdx >= 0 && shIdx < tmpl.Shaders.Count)
                     {
                         Color32 dc = tmpl.Shaders[shIdx].DiffuseColor;
-                        tName = $"__color_{dc.r:x2}{dc.g:x2}{dc.b:x2}";
+                        tName = $"__color_{dc.r:x2}{dc.g:x2}{dc.b:x2}{dc.a:x2}";
                     }
                     else
                     {

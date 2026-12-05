@@ -189,12 +189,15 @@ namespace MM2.Archive
                 cleanBase.StartsWith("r3_", StringComparison.OrdinalIgnoreCase) ||
                 cleanBase.StartsWith("r4", StringComparison.OrdinalIgnoreCase) ||
                 cleanBase.StartsWith("r6_", StringComparison.OrdinalIgnoreCase) ||
+                cleanBase.StartsWith("r8_", StringComparison.OrdinalIgnoreCase) ||
                 cleanBase.StartsWith("rfwy", StringComparison.OrdinalIgnoreCase) ||
                 cleanBase.StartsWith("rxwalk", StringComparison.OrdinalIgnoreCase) ||
                 cleanBase.StartsWith("r_alley", StringComparison.OrdinalIgnoreCase) ||
+                cleanBase.StartsWith("r_int", StringComparison.OrdinalIgnoreCase) ||
                 cleanBase.StartsWith("swalk", StringComparison.OrdinalIgnoreCase) ||
                 cleanBase.IndexOf("road", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                cleanBase.IndexOf("asphalt", StringComparison.OrdinalIgnoreCase) >= 0;
+                cleanBase.IndexOf("asphalt", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                cleanBase.IndexOf("asphlt", StringComparison.OrdinalIgnoreCase) >= 0;
 
             bool isGlowOrLamp =
                 cleanBase.IndexOf("glow", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -701,6 +704,24 @@ namespace MM2.Archive
                     1f
                 );
             }
+            else if (weathIdx == 3)
+            {
+                // Retail daytime/evening Rainy CSV fog rows (e.g. SF 30,25,20 or London 25,20,20) become
+                // nearly pitch-black in Linear color space, turning distant bridges & buildings into dark
+                // silhouettes against the cloudy storm sky dome. Lift overly dark daytime rain fog toward
+                // an overcast misty grey-slate haze matching the sky horizon.
+                float lum = activeFogColor.r * 0.299f + activeFogColor.g * 0.587f + activeFogColor.b * 0.114f;
+                if (lum < 0.32f)
+                {
+                    Color targetStormHaze = todIdx == 2
+                        ? new Color(0.30f, 0.25f, 0.26f, 1f)   // Rainy Evening: muted dusky purple-grey
+                        : todIdx == 0
+                            ? new Color(0.40f, 0.42f, 0.44f, 1f) // Rainy Morning: cool misty grey
+                            : new Color(0.45f, 0.43f, 0.42f, 1f); // Rainy Noon: overcast warm storm grey
+                    float liftBlend = Mathf.Clamp01((0.32f - lum) / 0.26f);
+                    activeFogColor = Color.Lerp(activeFogColor, targetStormHaze, liftBlend * 0.85f);
+                }
+            }
 
             if (weathIdx == 2) // Foggy: thick, authentic near-camera fog
             {
@@ -709,8 +730,8 @@ namespace MM2.Archive
             }
             else if (weathIdx == 3) // Rainy: misty rain visibility
             {
-                activeFogStart = Mathf.Clamp(fg.FogStart, 15f, 80f);
-                activeFogEnd = Mathf.Clamp(Mathf.Max(fg.FogEnd * 1.35f, 180f), 170f, 450f);
+                activeFogStart = Mathf.Clamp(Mathf.Max(fg.FogStart, 45f), 35f, 95f);
+                activeFogEnd = Mathf.Clamp(Mathf.Max(fg.FogEnd * 1.9f, 340f), 320f, 620f);
             }
             else if (weathIdx == 1) // Cloudy: overcast horizon haze
             {
@@ -1141,6 +1162,10 @@ namespace MM2.Archive
             bool isRainy = (weathIdx == 3);
             bool isFoggy = (weathIdx == 2);
 
+            // Dial back default skybox environment reflection in Rainy/Foggy weather so wet roads
+            // stay dark damp tarmac instead of reflecting a bright pale-blue skybox sheet.
+            RenderSettings.reflectionIntensity = isRainy ? 0.20f : (isFoggy ? 0.35f : 0.72f);
+
             for (int i = registeredMaterials.Count - 1; i >= 0; i--)
             {
                 RegisteredMaterialEntry entry = registeredMaterials[i];
@@ -1179,12 +1204,12 @@ namespace MM2.Archive
                     if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", texInfo.Texture);
                 }
 
-                // Wet road specular reflection in Rainy / Foggy weather
+                // Subtle wet road sheen in Rainy / Foggy weather without washing out asphalt to grey
                 if (mat.HasProperty("_Smoothness"))
                 {
                     if (entry.IsRoadOrSidewalk)
                     {
-                        float wetSmooth = isRainy ? 0.56f : (isFoggy ? 0.22f : entry.BaseSmoothness);
+                        float wetSmooth = isRainy ? 0.22f : (isFoggy ? 0.14f : entry.BaseSmoothness);
                         mat.SetFloat("_Smoothness", wetSmooth);
                     }
                 }
