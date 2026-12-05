@@ -346,9 +346,27 @@ namespace MM2.Archive
         }
 
         /// <summary>
+        /// Returns the internal render scale for `MM2GameSession.FsrMode` (AMD FSR 1.0 standard presets):
+        /// 0 = Off (Native 100%), 1 = Ultra Quality (77%), 2 = Quality (67%),
+        /// 3 = Balanced (59%), 4 = Performance (50%).
+        /// </summary>
+        public static float GetFsrRenderScale(int fsrMode)
+        {
+            switch (fsrMode)
+            {
+                case 1: return 0.77f;
+                case 2: return 0.67f;
+                case 3: return 0.59f;
+                case 4: return 0.50f;
+                default: return 1.0f;
+            }
+        }
+
+        /// <summary>
         /// Applies 4K-friendly URP pipeline settings, syncs the opt-in SSAO renderer feature
-        /// with `MM2GameSession.EnableSsao` (default false), and configures directional shadow
-        /// quality (`MM2GameSession.ShadowQuality`, default 2 = Medium: 2048px, 2 cascades, 160m).
+        /// with `MM2GameSession.EnableSsao` (default false), configures directional shadow
+        /// quality (`MM2GameSession.ShadowQuality`, default 2 = Medium: 2048px, 2 cascades, 160m),
+        /// and configures AMD FidelityFX Super Resolution 1.0 (`MM2GameSession.FsrMode`, default 0 = Off).
         ///
         /// Intentionally disabled URP features (see also `PC_RPAsset.asset` &amp; `PC_Renderer.asset`
         /// and `AGENTS.md` for re-enabling instructions if future shaders require them):
@@ -370,12 +388,32 @@ namespace MM2.Archive
         {
             bool enableSsao = MM2GameSession.EnableSsao;
             int shadowQuality = Mathf.Clamp(MM2GameSession.ShadowQuality, 0, 4);
+            int fsrMode = Mathf.Clamp(MM2GameSession.FsrMode, 0, 4);
+            bool enableFsr = fsrMode > 0;
 
-            ApplyUrpSettingsToAsset(QualitySettings.renderPipeline as UniversalRenderPipelineAsset, enableSsao, shadowQuality);
+            ApplyUrpSettingsToAsset(QualitySettings.renderPipeline as UniversalRenderPipelineAsset, enableSsao, shadowQuality, fsrMode);
             if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset gUrp &&
                 gUrp != QualitySettings.renderPipeline)
             {
-                ApplyUrpSettingsToAsset(gUrp, enableSsao, shadowQuality);
+                ApplyUrpSettingsToAsset(gUrp, enableSsao, shadowQuality, fsrMode);
+            }
+
+            // URP runs AMD FSR 1.0 (EASU + RCAS) inside FinalPost, which requires
+            // UniversalAdditionalCameraData.renderPostProcessing = true on the 3D display camera.
+            // Keep renderPostProcessing disabled when FSR is Off to avoid unnecessary pass overhead,
+            // and never enable it on offscreen RenderTexture or UI-only cameras.
+            Camera[] cameras = UnityEngine.Object.FindObjectsByType<Camera>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            for (int i = 0; i < cameras.Length; i++)
+            {
+                Camera cam = cameras[i];
+                if (cam == null || cam.targetTexture != null) continue;
+                if (cam.name == "MM2_MenuDisplay1Camera") continue;
+
+                UniversalAdditionalCameraData camData = cam.GetUniversalAdditionalCameraData();
+                if (camData != null)
+                {
+                    camData.renderPostProcessing = enableFsr;
+                }
             }
 
             LightShadows desiredShadows = GetConfiguredMainLightShadows();
@@ -398,7 +436,7 @@ namespace MM2.Archive
             }
         }
 
-        private static void ApplyUrpSettingsToAsset(UniversalRenderPipelineAsset urp, bool enableSsao, int shadowQuality)
+        private static void ApplyUrpSettingsToAsset(UniversalRenderPipelineAsset urp, bool enableSsao, int shadowQuality, int fsrMode)
         {
             if (urp == null) return;
 
@@ -407,6 +445,20 @@ namespace MM2.Archive
             urp.supportsCameraDepthTexture = false;
             urp.supportsCameraOpaqueTexture = false;
             urp.supportsHDR = false;
+
+            // AMD FidelityFX Super Resolution 1.0 (EASU spatial upsampling + RCAS sharpening)
+            if (fsrMode > 0)
+            {
+                urp.renderScale = GetFsrRenderScale(fsrMode);
+                urp.upscalingFilter = UpscalingFilterSelection.FSR;
+                urp.fsrOverrideSharpness = false; // Uses AMD's recommended default 0.92 RCAS sharpness
+            }
+            else
+            {
+                urp.renderScale = 1.0f;
+                urp.upscalingFilter = UpscalingFilterSelection.Auto;
+                urp.fsrOverrideSharpness = false;
+            }
 
             // Shadow quality tiers:
             //   0 = Off    : 0m distance (relies on MM2UnderCarShadow grounded contact shadows)
@@ -554,6 +606,7 @@ namespace MM2.Archive
         public void ApplyEnvironment(string mapName, int timeOfDayIndex, int weatherIndex, bool showBanner = false)
         {
             MM2ArchiveSystem.EnsureInitialized();
+            ApplyUrpPerformanceSettings();
 
             if (string.IsNullOrEmpty(mapName)) mapName = "sf";
             mapName = mapName.Trim().ToLowerInvariant();
