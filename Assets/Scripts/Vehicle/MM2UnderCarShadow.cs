@@ -155,6 +155,13 @@ namespace MM2.Vehicle
 
         private void LateUpdate()
         {
+            long _pt = MM2.UI.MM2PerfProfiler.Begin();
+            LateUpdateImpl();
+            MM2.UI.MM2PerfProfiler.End("UnderCarShadow.LateUpdate", _pt);
+        }
+
+        private void LateUpdateImpl()
+        {
             if (shadowTf == null || shadowRenderer == null) return;
 
             // Hide when vehicle body is hidden (e.g. POV cockpit mode) or rolled steeply upside-down

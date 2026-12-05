@@ -419,6 +419,13 @@ namespace MM2.Vehicle
 
         private void Update()
         {
+            long _pt = MM2.UI.MM2PerfProfiler.Begin();
+            UpdateImpl();
+            MM2.UI.MM2PerfProfiler.End("VehicleAudio.Update", _pt);
+        }
+
+        private void UpdateImpl()
+        {
             if (controller == null) return;
 
             EnsureAuxiliaryClipsLoaded();

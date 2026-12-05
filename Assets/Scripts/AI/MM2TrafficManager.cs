@@ -252,6 +252,13 @@ namespace MM2.AI
 
         private void FixedUpdate()
         {
+            long _pt = MM2PerfProfiler.Begin();
+            FixedUpdateImpl();
+            MM2PerfProfiler.End("Traffic.FixedUpdate", _pt);
+        }
+
+        private void FixedUpdateImpl()
+        {
             if (MM2MenuController.IsMenuOpen || aiMap == null || playerTransform == null)
             {
                 return;

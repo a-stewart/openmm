@@ -230,6 +230,13 @@ namespace MM2.CameraSystem
 
         private void LateUpdate()
         {
+            long _pt = MM2.UI.MM2PerfProfiler.Begin();
+            LateUpdateImpl();
+            MM2.UI.MM2PerfProfiler.End("ChaseCamera.LateUpdate", _pt);
+        }
+
+        private void LateUpdateImpl()
+        {
             if (target == null) return;
             CaptureCameraDefaults();
 

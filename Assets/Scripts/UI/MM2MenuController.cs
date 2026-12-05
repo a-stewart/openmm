@@ -2736,6 +2736,12 @@ namespace MM2.UI
             SceneManager.sceneLoaded -= OnRuntimeSceneLoaded;
             SceneManager.sceneLoaded += OnRuntimeSceneLoaded;
 
+            if (MM2BenchmarkRunner.IsBenchmarkCommandLineActive)
+            {
+                MM2BenchmarkRunner.StartFromCommandLine();
+                return;
+            }
+
             // If we just clicked "GO DRIVE" to load GoDrive, let the user drive immediately!
             if (MM2GameSession.LaunchedFromGoDrive)
             {
@@ -2847,6 +2853,13 @@ namespace MM2.UI
 
         private void Awake()
         {
+            if (MM2BenchmarkRunner.IsBenchmarkCommandLineActive)
+            {
+                MM2BenchmarkRunner.StartFromCommandLine();
+                Destroy(gameObject);
+                return;
+            }
+
             activeMenuInstance = this;
             MM2GameSession.EnsureSettingsLoaded();
             MM2PlayerManager.EnsureInitialized();
@@ -11905,7 +11918,7 @@ namespace MM2.UI
     {
         private void Update()
         {
-            if (MM2Input.WasPauseMenuPressedThisFrame() && FindFirstObjectByType<MM2MenuController>() == null)
+            if (MM2Input.WasPauseMenuPressedThisFrame() && !MM2MenuController.IsMenuOpen)
             {
                 GameObject menuGo = new GameObject("MM2_MenuSystem");
                 var ctrl = menuGo.AddComponent<MM2MenuController>();

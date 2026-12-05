@@ -1379,8 +1379,15 @@ namespace MM2.UI
 
         private void Update()
         {
+            long _pt = MM2PerfProfiler.Begin();
+            UpdateImpl();
+            MM2PerfProfiler.End("RaceManager.Update", _pt);
+        }
+
+        private void UpdateImpl()
+        {
             // Pause while menu is open
-            if (FindFirstObjectByType<MM2MenuController>() != null) return;
+            if (MM2MenuController.IsMenuOpen) return;
 
             float dt = Time.deltaTime;
             ArcadeVehicleController car = FindActivePlayerCar();
@@ -1909,7 +1916,14 @@ namespace MM2.UI
 
         private void FixedUpdate()
         {
-            if (FindFirstObjectByType<MM2MenuController>() != null) return;
+            long _pt = MM2PerfProfiler.Begin();
+            FixedUpdateImpl();
+            MM2PerfProfiler.End("RaceManager.FixedUpdate", _pt);
+        }
+
+        private void FixedUpdateImpl()
+        {
+            if (MM2MenuController.IsMenuOpen) return;
 
             if (IsSinkingInWater || isImmersedInWaterPhysics)
             {
@@ -2679,12 +2693,10 @@ namespace MM2.UI
 
         private static ArcadeVehicleController FindActivePlayerCar()
         {
-            foreach (var car in FindObjectsByType<ArcadeVehicleController>(FindObjectsSortMode.None))
+            ArcadeVehicleController active = ArcadeVehicleController.ActivePlayerCar;
+            if (active != null && active.gameObject.activeInHierarchy)
             {
-                if (car != null && car.gameObject.activeInHierarchy)
-                {
-                    return car;
-                }
+                return active;
             }
             return null;
         }

@@ -10,6 +10,8 @@ namespace MM2.Vehicle
     [RequireComponent(typeof(Rigidbody))]
     public class ArcadeVehicleController : MonoBehaviour
     {
+        public static ArcadeVehicleController ActivePlayerCar { get; private set; }
+
         [Header("Wheel Colliders")]
         public WheelCollider frontLeftCollider;
         public WheelCollider frontRightCollider;
@@ -153,8 +155,24 @@ namespace MM2.Vehicle
         public MM2Engine SimEngine => (physicsEngine is ArcadePhysicsEngine arcade) ? arcade.SimEngine : fallbackSimEngine;
         public MM2Transmission SimTransmission => (physicsEngine is ArcadePhysicsEngine arcade) ? arcade.SimTransmission : fallbackSimTrans;
 
+        private void OnEnable()
+        {
+            ActivePlayerCar = this;
+        }
+
+        private void OnDisable()
+        {
+            if (ActivePlayerCar == this) ActivePlayerCar = null;
+        }
+
+        private void OnDestroy()
+        {
+            if (ActivePlayerCar == this) ActivePlayerCar = null;
+        }
+
         private void Awake()
         {
+            ActivePlayerCar = this;
             rb = GetComponent<Rigidbody>();
             rb.interpolation = RigidbodyInterpolation.Interpolate;
             rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
@@ -402,13 +420,16 @@ namespace MM2.Vehicle
 
         private void Update()
         {
+            long _pt = MM2.UI.MM2PerfProfiler.Begin();
             ReadInput();
             UpdateWheelMeshes();
             UpdateTireSmoke();
+            MM2.UI.MM2PerfProfiler.End("Vehicle.Update", _pt);
         }
 
         private void FixedUpdate()
         {
+            long _pt = MM2.UI.MM2PerfProfiler.Begin();
             VehiclePhysicsEngineType desiredType = GetConfiguredEngineType();
             if (!engineInitialized || rb == null || physicsEngine == null || physicsEngine.EngineType != desiredType)
             {
@@ -449,6 +470,7 @@ namespace MM2.Vehicle
             currentSteer = t.FilteredSteer;
             currentEngineRpm = t.EngineRpm;
             currentSimGear = t.CurrentGear;
+            MM2.UI.MM2PerfProfiler.End("Vehicle.FixedUpdate", _pt);
         }
 
         private void OnCollisionEnter(Collision collision)
@@ -469,7 +491,18 @@ namespace MM2.Vehicle
 
         private void ReadInput()
         {
-            MM2.UI.MM2Input.ReadDrivingControls(out float steer, out float throttle, out bool handbrake);
+            float steer, throttle;
+            bool handbrake;
+            if (MM2.UI.MM2BenchmarkRunner.TryGetAutopilotControls(out float autoSteer, out float autoThrottle, out bool autoHandbrake))
+            {
+                steer = autoSteer;
+                throttle = autoThrottle;
+                handbrake = autoHandbrake;
+            }
+            else
+            {
+                MM2.UI.MM2Input.ReadDrivingControls(out steer, out throttle, out handbrake);
+            }
             if (!IsInputLocked && (VehicleDamage == null || !VehicleDamage.IsTotaled))
             {
                 if (MM2.UI.MM2Input.WasHeadlightsTogglePressedThisFrame()) SetHeadlights(!headlightsOn);

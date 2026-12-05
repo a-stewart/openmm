@@ -55,16 +55,18 @@ namespace MM2.Archive
             public MeshRenderer RoomRenderer;
             public List<PropRendererBinding> PropRenderers;
             public bool CurrentlyVisible = true;
+            public bool PropsCurrentlyVisible = true;
         }
 
         private const int SpatialGridN = 16;
         private const float SeamMarginMeters = 4.5f;
         private const float HighAerialHeightMargin = 26.0f;
+        private const float PropCullRefreshStepSq = 14f * 14f;
 
         private string cityMapName = string.Empty;
         private RoomRuntimeEntry[] rooms;
         private int roomCount;
-        private MeshRenderer[] clusterRenderers;
+        private MeshRenderer[][] clusterRendererGroups;
         private bool[] clusterCurrentlyVisible;
         private bool[] clusterDesiredVisible;
         private int activeClusterRendererCount;
@@ -87,6 +89,7 @@ namespace MM2.Archive
         private int lastSeamRoom = -2;
         private bool lastHighAerial;
         private bool lastMenuOpen;
+        private Vector3 lastPropCullPos = new Vector3(1e9f, 1e9f, 1e9f);
         private bool forceDirty = true;
 
         private ArcadeVehicleController cachedPlayerCar;
@@ -126,7 +129,7 @@ namespace MM2.Archive
         /// Initializes the visibility manager from parsed PSDL room footprints, batched spatial cluster renderers,
         /// and raw `.cpvs` bytes. Returns false if the `.cpvs` payload is invalid or incompatible with the room count.
         /// </summary>
-        public bool Initialize(string mapName, RoomBuildData[] roomData, byte[] cpvsBytes, MeshRenderer[] visualClusterRenderers = null)
+        public bool Initialize(string mapName, RoomBuildData[] roomData, byte[] cpvsBytes, MeshRenderer[][] visualClusterRendererGroups = null)
         {
             cityMapName = mapName ?? string.Empty;
             if (roomData == null || roomData.Length == 0 || cpvsBytes == null || cpvsBytes.Length < 12)
@@ -158,16 +161,19 @@ namespace MM2.Archive
             frontierBits = new ulong[wordsPerRoom];
             rooms = new RoomRuntimeEntry[roomCount];
 
-            clusterRenderers = visualClusterRenderers;
+            clusterRendererGroups = visualClusterRendererGroups;
             activeClusterRendererCount = 0;
-            if (clusterRenderers != null && clusterRenderers.Length > 0)
+            if (clusterRendererGroups != null && clusterRendererGroups.Length > 0)
             {
-                clusterCurrentlyVisible = new bool[clusterRenderers.Length];
-                clusterDesiredVisible = new bool[clusterRenderers.Length];
-                for (int c = 0; c < clusterRenderers.Length; c++)
+                clusterCurrentlyVisible = new bool[clusterRendererGroups.Length];
+                clusterDesiredVisible = new bool[clusterRendererGroups.Length];
+                for (int c = 0; c < clusterRendererGroups.Length; c++)
                 {
                     clusterCurrentlyVisible[c] = true;
-                    if (clusterRenderers[c] != null) activeClusterRendererCount++;
+                    if (clusterRendererGroups[c] != null && clusterRendererGroups[c].Length > 0)
+                    {
+                        activeClusterRendererCount++;
+                    }
                 }
             }
             else
@@ -472,7 +478,65 @@ namespace MM2.Archive
             return primary;
         }
 
+        private static float GetPropCullDistanceSq(int mode)
+        {
+            float dist = mode == 0 ? 165f : (mode == 1 ? 220f : (mode == 2 ? 260f : 300f));
+            return dist * dist;
+        }
+
+        private static bool IsRoomWithinPropDistance(RoomRuntimeEntry r, float refX, float refZ, float maxDistSq)
+        {
+            float dx = 0f;
+            if (refX < r.MinX) dx = r.MinX - refX;
+            else if (refX > r.MaxX) dx = refX - r.MaxX;
+
+            float dz = 0f;
+            if (refZ < r.MinZ) dz = r.MinZ - refZ;
+            else if (refZ > r.MaxZ) dz = refZ - r.MaxZ;
+
+            return (dx * dx + dz * dz) <= maxDistSq;
+        }
+
+        private static void SetClusterGroupEnabled(MeshRenderer[] group, bool enabled)
+        {
+            if (group == null) return;
+            for (int i = 0; i < group.Length; i++)
+            {
+                if (group[i] != null)
+                {
+                    group[i].enabled = enabled;
+                }
+            }
+        }
+
+        private static void SetRoomPropsEnabled(RoomRuntimeEntry entry, bool shouldBeVisible)
+        {
+            if (entry.PropsCurrentlyVisible == shouldBeVisible) return;
+            entry.PropsCurrentlyVisible = shouldBeVisible;
+
+            List<PropRendererBinding> props = entry.PropRenderers;
+            if (props == null) return;
+            for (int p = 0; p < props.Count; p++)
+            {
+                PropRendererBinding binding = props[p];
+                if (binding.Renderer == null) continue;
+                // Never hide a knocked-down/flying banger mid-air
+                if (!shouldBeVisible && binding.Banger != null && binding.Banger.IsActivated)
+                {
+                    continue;
+                }
+                binding.Renderer.enabled = shouldBeVisible;
+            }
+        }
+
         private void LateUpdate()
+        {
+            long _pt = MM2PerfProfiler.Begin();
+            LateUpdateImpl();
+            MM2PerfProfiler.End("RoomVis.LateUpdate", _pt);
+        }
+
+        private void LateUpdateImpl()
         {
             if (rooms == null || roomCount == 0) return;
 
@@ -482,27 +546,34 @@ namespace MM2.Archive
             // enforce at least 2 hops while in the menu so ground roads beneath the skyline stay solid.
             int mode = isMenuOpen ? Mathf.Max(rawMode, 1) : rawMode;
 
-            if (mode == 3)
-            {
-                if (forceDirty || lastMode != 3 || lastMenuOpen != isMenuOpen)
-                {
-                    SetAllRoomsVisible();
-                    lastMode = 3;
-                    lastMenuOpen = isMenuOpen;
-                    forceDirty = false;
-                }
-                return;
-            }
-
             Camera cam = ResolveActiveCamera();
             if (cachedPlayerCar == null)
             {
-                cachedPlayerCar = FindFirstObjectByType<ArcadeVehicleController>();
+                cachedPlayerCar = ArcadeVehicleController.ActivePlayerCar;
             }
 
             Vector3 camPos = cam != null ? cam.transform.position : Vector3.zero;
             bool hasCam = cam != null;
             bool hasCar = !isMenuOpen && cachedPlayerCar != null && cachedPlayerCar.gameObject.activeInHierarchy;
+            Vector3 propRefPos = hasCam ? camPos : (hasCar ? cachedPlayerCar.transform.position : Vector3.zero);
+            bool hasPropRef = hasCam || hasCar;
+            float propMovedSq = (propRefPos.x - lastPropCullPos.x) * (propRefPos.x - lastPropCullPos.x) +
+                                (propRefPos.z - lastPropCullPos.z) * (propRefPos.z - lastPropCullPos.z);
+            bool propCullDirty = hasPropRef && propMovedSq >= PropCullRefreshStepSq;
+            float propCullDistSq = GetPropCullDistanceSq(mode);
+
+            if (mode == 3)
+            {
+                if (forceDirty || lastMode != 3 || lastMenuOpen != isMenuOpen || propCullDirty)
+                {
+                    SetAllRoomsVisible(hasPropRef, propRefPos.x, propRefPos.z, propCullDistSq);
+                    lastMode = 3;
+                    lastMenuOpen = isMenuOpen;
+                    if (hasPropRef) lastPropCullPos = propRefPos;
+                    forceDirty = false;
+                }
+                return;
+            }
 
             int carRoom = -1;
             int seamRoom = -1;
@@ -526,11 +597,12 @@ namespace MM2.Archive
 
             if (carRoom < 0 && camRoom < 0)
             {
-                if (forceDirty || lastMode != mode || lastMenuOpen != isMenuOpen)
+                if (forceDirty || lastMode != mode || lastMenuOpen != isMenuOpen || propCullDirty)
                 {
-                    SetAllRoomsVisible();
+                    SetAllRoomsVisible(hasPropRef, propRefPos.x, propRefPos.z, propCullDistSq);
                     lastMode = mode;
                     lastMenuOpen = isMenuOpen;
+                    if (hasPropRef) lastPropCullPos = propRefPos;
                     forceDirty = false;
                 }
                 return;
@@ -540,13 +612,15 @@ namespace MM2.Archive
             int refRoom = camRoom >= 0 ? camRoom : carRoom;
             bool isHighAerial = hasCam && refRoom >= 0 && camPos.y > (rooms[refRoom].MaxY + HighAerialHeightMargin);
 
-            if (!forceDirty &&
-                mode == lastMode &&
-                isMenuOpen == lastMenuOpen &&
-                carRoom == lastCarRoom &&
-                camRoom == lastCamRoom &&
-                seamRoom == lastSeamRoom &&
-                isHighAerial == lastHighAerial)
+            bool pvsChanged = forceDirty ||
+                mode != lastMode ||
+                isMenuOpen != lastMenuOpen ||
+                carRoom != lastCarRoom ||
+                camRoom != lastCamRoom ||
+                seamRoom != lastSeamRoom ||
+                isHighAerial != lastHighAerial;
+
+            if (!pvsChanged && !propCullDirty)
             {
                 return;
             }
@@ -557,47 +631,51 @@ namespace MM2.Archive
             lastCamRoom = camRoom;
             lastSeamRoom = seamRoom;
             lastHighAerial = isHighAerial;
+            if (hasPropRef) lastPropCullPos = propRefPos;
             forceDirty = false;
 
             if (isHighAerial)
             {
-                SetAllRoomsVisible();
+                SetAllRoomsVisible(hasPropRef, propRefPos.x, propRefPos.z, propCullDistSq);
                 return;
             }
 
-            // 1. Seed Depth-1 visibility from car room + camera room + seam neighbor room
-            Array.Clear(activeBits, 0, wordsPerRoom);
-            if (carRoom >= 0) OrRoomPvsInto(carRoom, activeBits);
-            if (camRoom >= 0 && camRoom != carRoom) OrRoomPvsInto(camRoom, activeBits);
-            if (seamRoom >= 0 && seamRoom != carRoom && seamRoom != camRoom) OrRoomPvsInto(seamRoom, activeBits);
-
-            // 2. Recursive expansion:
-            //    mode 0 (1 Hop)  -> 0 extra hops
-            //    mode 1 (2 Hops) -> 1 extra hop
-            //    mode 2 (3 Hops) -> 2 extra hops
-            for (int hop = 0; hop < mode; hop++)
+            if (pvsChanged)
             {
-                Array.Copy(activeBits, frontierBits, wordsPerRoom);
-                for (int w = 0; w < wordsPerRoom; w++)
+                // 1. Seed Depth-1 visibility from car room + camera room + seam neighbor room
+                Array.Clear(activeBits, 0, wordsPerRoom);
+                if (carRoom >= 0) OrRoomPvsInto(carRoom, activeBits);
+                if (camRoom >= 0 && camRoom != carRoom) OrRoomPvsInto(camRoom, activeBits);
+                if (seamRoom >= 0 && seamRoom != carRoom && seamRoom != camRoom) OrRoomPvsInto(seamRoom, activeBits);
+
+                // 2. Recursive expansion:
+                //    mode 0 (1 Hop)  -> 0 extra hops
+                //    mode 1 (2 Hops) -> 1 extra hop
+                //    mode 2 (3 Hops) -> 2 extra hops
+                for (int hop = 0; hop < mode; hop++)
                 {
-                    ulong word = frontierBits[w];
-                    int baseIdx = w << 6;
-                    while (word != 0UL)
+                    Array.Copy(activeBits, frontierBits, wordsPerRoom);
+                    for (int w = 0; w < wordsPerRoom; w++)
                     {
-                        int bit = TrailingZeroCount64(word);
-                        word &= word - 1UL;
-                        int rIdx = baseIdx + bit;
-                        if (rIdx < roomCount)
+                        ulong word = frontierBits[w];
+                        int baseIdx = w << 6;
+                        while (word != 0UL)
                         {
-                            OrRoomPvsInto(rIdx, activeBits);
+                            int bit = TrailingZeroCount64(word);
+                            word &= word - 1UL;
+                            int rIdx = baseIdx + bit;
+                            if (rIdx < roomCount)
+                            {
+                                OrRoomPvsInto(rIdx, activeBits);
+                            }
                         }
                     }
                 }
             }
 
-            // 3. Apply delta visibility updates to batched room clusters & per-room dormant prop renderers
+            // 3. Apply delta visibility updates to batched room clusters & distance-culled per-room prop renderers
             int clusterCount = clusterDesiredVisible != null ? clusterDesiredVisible.Length : 0;
-            if (clusterCount > 0)
+            if (pvsChanged && clusterCount > 0)
             {
                 Array.Clear(clusterDesiredVisible, 0, clusterCount);
             }
@@ -610,90 +688,69 @@ namespace MM2.Archive
                 if (shouldBeVisible)
                 {
                     visCount++;
-                    int cIdx = entry.ClusterIndex;
-                    if ((uint)cIdx < (uint)clusterCount)
+                    if (pvsChanged)
                     {
-                        clusterDesiredVisible[cIdx] = true;
-                    }
-                }
-
-                if (entry.CurrentlyVisible == shouldBeVisible) continue;
-
-                entry.CurrentlyVisible = shouldBeVisible;
-                if (entry.RoomRenderer != null)
-                {
-                    entry.RoomRenderer.enabled = shouldBeVisible;
-                }
-
-                List<PropRendererBinding> props = entry.PropRenderers;
-                if (props != null)
-                {
-                    for (int p = 0; p < props.Count; p++)
-                    {
-                        PropRendererBinding binding = props[p];
-                        if (binding.Renderer == null) continue;
-                        // Never hide a knocked-down/flying banger mid-air
-                        if (!shouldBeVisible && binding.Banger != null && binding.Banger.IsActivated)
+                        int cIdx = entry.ClusterIndex;
+                        if ((uint)cIdx < (uint)clusterCount)
                         {
-                            continue;
+                            clusterDesiredVisible[cIdx] = true;
                         }
-                        binding.Renderer.enabled = shouldBeVisible;
                     }
                 }
+
+                if (entry.CurrentlyVisible != shouldBeVisible)
+                {
+                    entry.CurrentlyVisible = shouldBeVisible;
+                    if (entry.RoomRenderer != null)
+                    {
+                        entry.RoomRenderer.enabled = shouldBeVisible;
+                    }
+                }
+
+                bool propsShouldBeVisible = shouldBeVisible &&
+                    (!hasPropRef || IsRoomWithinPropDistance(entry, propRefPos.x, propRefPos.z, propCullDistSq));
+                SetRoomPropsEnabled(entry, propsShouldBeVisible);
             }
 
-            if (clusterCount > 0 && clusterRenderers != null && clusterCurrentlyVisible != null)
+            if (pvsChanged && clusterCount > 0 && clusterRendererGroups != null && clusterCurrentlyVisible != null)
             {
                 for (int c = 0; c < clusterCount; c++)
                 {
                     bool vis = clusterDesiredVisible[c];
                     if (clusterCurrentlyVisible[c] == vis) continue;
                     clusterCurrentlyVisible[c] = vis;
-                    if (clusterRenderers[c] != null)
-                    {
-                        clusterRenderers[c].enabled = vis;
-                    }
+                    SetClusterGroupEnabled(clusterRendererGroups[c], vis);
                 }
             }
 
             VisibleRoomCount = visCount;
         }
 
-        private void SetAllRoomsVisible()
+        private void SetAllRoomsVisible(bool cullPropsByDist, float refX, float refZ, float propDistSq)
         {
-            if (clusterRenderers != null && clusterCurrentlyVisible != null)
+            if (clusterRendererGroups != null && clusterCurrentlyVisible != null)
             {
-                for (int c = 0; c < clusterRenderers.Length; c++)
+                for (int c = 0; c < clusterRendererGroups.Length; c++)
                 {
                     if (clusterCurrentlyVisible[c]) continue;
                     clusterCurrentlyVisible[c] = true;
-                    if (clusterRenderers[c] != null)
-                    {
-                        clusterRenderers[c].enabled = true;
-                    }
+                    SetClusterGroupEnabled(clusterRendererGroups[c], true);
                 }
             }
 
             for (int r = 0; r < roomCount; r++)
             {
                 RoomRuntimeEntry entry = rooms[r];
-                if (entry.CurrentlyVisible) continue;
-                entry.CurrentlyVisible = true;
-                if (entry.RoomRenderer != null)
+                if (!entry.CurrentlyVisible)
                 {
-                    entry.RoomRenderer.enabled = true;
-                }
-                List<PropRendererBinding> props = entry.PropRenderers;
-                if (props != null)
-                {
-                    for (int p = 0; p < props.Count; p++)
+                    entry.CurrentlyVisible = true;
+                    if (entry.RoomRenderer != null)
                     {
-                        if (props[p].Renderer != null)
-                        {
-                            props[p].Renderer.enabled = true;
-                        }
+                        entry.RoomRenderer.enabled = true;
                     }
                 }
+                bool propsVisible = !cullPropsByDist || IsRoomWithinPropDistance(entry, refX, refZ, propDistSq);
+                SetRoomPropsEnabled(entry, propsVisible);
             }
             VisibleRoomCount = roomCount;
         }

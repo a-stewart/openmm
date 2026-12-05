@@ -853,6 +853,12 @@ namespace MM2.Archive
 
             var mr = go.AddComponent<MeshRenderer>();
             mr.sharedMaterials = bundle.SharedMaterials;
+            // Small street props (parking meters, mailboxes, trash cans, bollards, cones, benches, signs)
+            // skip directional shadow casting to save thousands of shadow-pass draw calls with negligible visual difference.
+            if (!spec.IsTreeOrFoliage && bundle.MeshBounds.size.y < 3.0f)
+            {
+                mr.shadowCastingMode = ShadowCastingMode.Off;
+            }
 
             // Attach trigger BoxCollider sized from pole/mesh bounds so cars never get stopped dead for 1 frame
             var box = go.AddComponent<BoxCollider>();

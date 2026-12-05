@@ -544,6 +544,13 @@ namespace MM2.Archive
 
         private void Update()
         {
+            long _pt = MM2PerfProfiler.Begin();
+            UpdateImpl();
+            MM2PerfProfiler.End("Environment.Update", _pt);
+        }
+
+        private void UpdateImpl()
+        {
             float dt = Time.deltaTime;
 
             // Handle Cruise Mode real-time '[' (Time of Day) and ']' (Weather) hotkeys
@@ -570,7 +577,7 @@ namespace MM2.Archive
             bool isCruise = string.Equals(MM2GameSession.RaceType, "Cruise", StringComparison.OrdinalIgnoreCase);
             if (!isCruise) return;
             if (MM2RaceManager.Instance != null && MM2RaceManager.Instance.IsRaceActive) return;
-            if (FindFirstObjectByType<MM2MenuController>() != null) return;
+            if (MM2MenuController.IsMenuOpen) return;
 
             bool cycleTod = false;
             bool cycleWeather = false;
@@ -1761,12 +1768,12 @@ namespace MM2.Archive
                         wantsNightAnim = false;
                         frames = LoadAnimatedSequence(entry.BaseTextureName, false);
                     }
-                    entry.ActiveFrames = frames;
+                    entry.ActiveFrames = (frames != null && frames.Length >= 2) ? frames : Array.Empty<Texture2D>();
                     entry.ActiveUsingNightFrames = wantsNightAnim;
-                    if (frames == null || frames.Length < 2)
+                    if (entry.ActiveFrames.Length < 2)
                     {
                         // Night-only sequences (e.g. Piccadilly Circus *_ni frames) have < 2 daytime frames;
-                        // keep them registered so switching to Night via '[' activates their animation.
+                        // cache an empty sentinel so we don't re-probe every frame (ApplyEnvironment resets ActiveFrames on TOD change).
                         continue;
                     }
                 }
@@ -1781,8 +1788,8 @@ namespace MM2.Archive
 
                 entry.LastFrameIndex = frameIdx;
                 Material mat = entry.Material;
-                mat.mainTexture = tex;
                 if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", tex);
+                else mat.mainTexture = tex;
                 if ((entry.ActiveUsingNightFrames || entry.IsGlowOrLamp) && mat.HasProperty("_EmissionMap"))
                 {
                     mat.SetTexture("_EmissionMap", tex);
@@ -1990,7 +1997,7 @@ namespace MM2.Archive
             {
                 nextSubterraneanProbeTime = Time.time + 0.15f;
 
-                bool inMenu = FindFirstObjectByType<MM2MenuController>() != null;
+                bool inMenu = MM2MenuController.IsMenuOpen;
                 if (inMenu)
                 {
                     IsPlayerUnderground = false;
@@ -1999,7 +2006,7 @@ namespace MM2.Archive
                 {
                     if (cachedPlayerCar == null)
                     {
-                        cachedPlayerCar = FindFirstObjectByType<ArcadeVehicleController>();
+                        cachedPlayerCar = ArcadeVehicleController.ActivePlayerCar;
                     }
 
                     Transform probeTf = cachedPlayerCar != null ? cachedPlayerCar.transform : (Camera.main != null ? Camera.main.transform : null);
@@ -2057,7 +2064,7 @@ namespace MM2.Archive
 
         private void UpdateWeatherEffectsAndAudio(float dt)
         {
-            bool inMenu = FindFirstObjectByType<MM2MenuController>() != null;
+            bool inMenu = MM2MenuController.IsMenuOpen;
             Camera cam = Camera.main;
             float outdoorGain = 1f - SubterraneanFactor01 * 0.88f;
 
@@ -2205,7 +2212,7 @@ namespace MM2.Archive
         private void OnGUI()
         {
             if (toastTimer <= 0f || string.IsNullOrEmpty(toastMessage)) return;
-            if (FindFirstObjectByType<MM2MenuController>() != null) return;
+            if (MM2MenuController.IsMenuOpen) return;
 
             if (toastBoxStyle == null)
             {

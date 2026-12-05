@@ -1540,6 +1540,13 @@ namespace MM2.AI
 
         private void Update()
         {
+            long _pt = MM2PerfProfiler.Begin();
+            UpdateImpl();
+            MM2PerfProfiler.End("Pedestrians.Update", _pt);
+        }
+
+        private void UpdateImpl()
+        {
             if (MM2MenuController.IsMenuOpen || aiMap == null || playerTransform == null || targetPedCount <= 0)
             {
                 return;

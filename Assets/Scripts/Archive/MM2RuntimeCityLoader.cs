@@ -2563,7 +2563,7 @@ namespace MM2.Archive
                 }
             }
 
-            const int ClusterGridN = 6;
+            const int ClusterGridN = 4;
             const int ClusterCount = ClusterGridN * ClusterGridN;
             RuntimeDistrictChunk[] clusterChunks = null;
             MM2RoomVisibilityManager.RoomBuildData[] roomBuildData = null;
@@ -3016,12 +3016,12 @@ namespace MM2.Archive
 
             if (useRoomVisibility)
             {
-                // 1. Instantiate material-batched visual MeshRenderers per 6x6 spatial room cluster (36 max instead of
-                //    1,300+ tiny per-room renderers) so CPVS culling stays tight without exploding draw calls,
+                // 1. Instantiate material-batched visual MeshRenderers per 4x4 spatial room cluster (16 max,
+                //    auto-split at 120 submeshes so 100% of clusters qualify for Unity 6 GPU Resident Drawer),
                 //    while merging colliders into always-on 4x4 districts.
                 GameObject clustersRoot = new GameObject($"{spec.MapName}_RoomClusters");
                 clustersRoot.transform.SetParent(cityRoot.transform, false);
-                MeshRenderer[] clusterRenderers = new MeshRenderer[ClusterCount];
+                MeshRenderer[][] clusterRendererGroups = new MeshRenderer[ClusterCount][];
                 float spanX = Math.Max(1f, maxX - minX);
                 float spanZ = Math.Max(1f, maxZ - minZ);
 
@@ -3035,7 +3035,7 @@ namespace MM2.Archive
                     {
                         GameObject clusterGo = new GameObject($"{spec.MapName}_Cluster_{cx}_{cz}");
                         clusterGo.transform.SetParent(clustersRoot.transform, false);
-                        clusterRenderers[cIdx] = AttachVisualMeshToGameObject(clusterGo, cch, GetCityMaterial);
+                        clusterRendererGroups[cIdx] = AttachVisualMeshesToGameObject(clusterGo, cch, GetCityMaterial);
                     }
 
                     if (cch.ColPositions.Count > 0 && cch.ColTriangles.Count > 0)
@@ -3059,7 +3059,7 @@ namespace MM2.Archive
                     lmGo.transform.SetParent(cityRoot.transform, false);
                     if (landmarksChunk.VisualByTexture.Count > 0)
                     {
-                        AttachVisualMeshToGameObject(lmGo, landmarksChunk, GetCityMaterial);
+                        AttachVisualMeshesToGameObject(lmGo, landmarksChunk, GetCityMaterial);
                     }
                     if (landmarksChunk.ColPositions.Count > 0 && landmarksChunk.ColTriangles.Count > 0)
                     {
@@ -3097,7 +3097,7 @@ namespace MM2.Archive
 
                 // 4. Attach and initialize recursive CPVS room visibility manager + register dormant prop renderers
                 MM2RoomVisibilityManager visMgr = cityRoot.AddComponent<MM2RoomVisibilityManager>();
-                if (visMgr.Initialize(spec.MapName, roomBuildData, cpvsBytes, clusterRenderers))
+                if (visMgr.Initialize(spec.MapName, roomBuildData, cpvsBytes, clusterRendererGroups))
                 {
                     visMgr.RegisterPropRenderers(bangersRoot.transform);
                 }
@@ -3116,7 +3116,7 @@ namespace MM2.Archive
 
                         if (ch.VisualByTexture.Count > 0)
                         {
-                            AttachVisualMeshToGameObject(chunkGo, ch, GetCityMaterial);
+                            AttachVisualMeshesToGameObject(chunkGo, ch, GetCityMaterial);
                         }
 
                         if (ch.ColPositions.Count > 0 && ch.ColTriangles.Count > 0)
@@ -3143,7 +3143,9 @@ namespace MM2.Archive
             Debug.Log($"[MM2RuntimeCityLoader] Built runtime city '{spec.DisplayName}' ({spec.MapName}) from .ar archives in {sw.ElapsedMilliseconds} ms.");
         }
 
-        private static MeshRenderer AttachVisualMeshToGameObject(
+        private const int MaxSubmeshesPerGpuResidentMesh = 120;
+
+        private static MeshRenderer[] AttachVisualMeshesToGameObject(
             GameObject targetGo,
             RuntimeDistrictChunk ch,
             Func<string, Material> getCityMaterial
@@ -3151,49 +3153,78 @@ namespace MM2.Archive
         {
             if (targetGo == null || ch == null || ch.VisualByTexture.Count == 0) return null;
 
-            var allPos = new List<Vector3>();
-            var allNorm = new List<Vector3>();
-            var allUV = new List<Vector2>();
-            var subTris = new List<int[]>();
-            var mats = new List<Material>();
-
+            var validBuckets = new List<KeyValuePair<string, RuntimeSubmeshBucket>>(ch.VisualByTexture.Count);
             foreach (var kvp in ch.VisualByTexture)
             {
-                RuntimeSubmeshBucket b = kvp.Value;
-                if (b.Triangles.Count == 0) continue;
+                if (kvp.Value != null && kvp.Value.Triangles.Count > 0)
+                {
+                    validBuckets.Add(kvp);
+                }
+            }
+            if (validBuckets.Count == 0) return null;
 
-                int baseV = allPos.Count;
-                allPos.AddRange(b.Positions);
-                allNorm.AddRange(b.Normals);
-                allUV.AddRange(b.UVs);
+            int partCount = (validBuckets.Count + MaxSubmeshesPerGpuResidentMesh - 1) / MaxSubmeshesPerGpuResidentMesh;
+            var renderers = new MeshRenderer[partCount];
 
-                int[] indices = new int[b.Triangles.Count];
-                for (int i = 0; i < indices.Length; i++) indices[i] = baseV + b.Triangles[i];
-                subTris.Add(indices);
-                mats.Add(getCityMaterial(kvp.Key));
+            for (int p = 0; p < partCount; p++)
+            {
+                int start = p * MaxSubmeshesPerGpuResidentMesh;
+                int end = Math.Min(validBuckets.Count, start + MaxSubmeshesPerGpuResidentMesh);
+
+                var allPos = new List<Vector3>();
+                var allNorm = new List<Vector3>();
+                var allUV = new List<Vector2>();
+                var subTris = new List<int[]>(end - start);
+                var mats = new List<Material>(end - start);
+
+                for (int idx = start; idx < end; idx++)
+                {
+                    var kvp = validBuckets[idx];
+                    RuntimeSubmeshBucket b = kvp.Value;
+                    int baseV = allPos.Count;
+                    allPos.AddRange(b.Positions);
+                    allNorm.AddRange(b.Normals);
+                    allUV.AddRange(b.UVs);
+
+                    int[] indices = new int[b.Triangles.Count];
+                    for (int i = 0; i < indices.Length; i++) indices[i] = baseV + b.Triangles[i];
+                    subTris.Add(indices);
+                    mats.Add(getCityMaterial(kvp.Key));
+                }
+
+                GameObject partGo;
+                if (partCount == 1)
+                {
+                    partGo = targetGo;
+                }
+                else
+                {
+                    partGo = new GameObject($"{targetGo.name}_Part{p}");
+                    partGo.transform.SetParent(targetGo.transform, false);
+                }
+
+                Mesh visMesh = new Mesh
+                {
+                    name = partGo.name,
+                    indexFormat = IndexFormat.UInt32
+                };
+                visMesh.SetVertices(allPos);
+                visMesh.SetNormals(allNorm);
+                visMesh.SetUVs(0, allUV);
+                visMesh.subMeshCount = subTris.Count;
+                for (int s = 0; s < subTris.Count; s++)
+                {
+                    visMesh.SetTriangles(subTris[s], s, false);
+                }
+                visMesh.RecalculateBounds();
+
+                partGo.AddComponent<MeshFilter>().sharedMesh = visMesh;
+                MeshRenderer mr = partGo.AddComponent<MeshRenderer>();
+                mr.sharedMaterials = mats.ToArray();
+                renderers[p] = mr;
             }
 
-            if (subTris.Count == 0) return null;
-
-            Mesh visMesh = new Mesh
-            {
-                name = targetGo.name,
-                indexFormat = IndexFormat.UInt32
-            };
-            visMesh.SetVertices(allPos);
-            visMesh.SetNormals(allNorm);
-            visMesh.SetUVs(0, allUV);
-            visMesh.subMeshCount = subTris.Count;
-            for (int s = 0; s < subTris.Count; s++)
-            {
-                visMesh.SetTriangles(subTris[s], s, false);
-            }
-            visMesh.RecalculateBounds();
-
-            targetGo.AddComponent<MeshFilter>().sharedMesh = visMesh;
-            MeshRenderer mr = targetGo.AddComponent<MeshRenderer>();
-            mr.sharedMaterials = mats.ToArray();
-            return mr;
+            return renderers;
         }
 
         private static bool IsAlwaysVisibleSkylineLandmark(string pkgName, MM2RuntimePkgLoader.ParsedPkg tmpl)
