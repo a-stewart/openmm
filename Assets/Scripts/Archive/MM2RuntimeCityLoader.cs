@@ -6274,23 +6274,28 @@ namespace MM2.Archive
             wm.SetTriangles(tList, 0);
             wm.RecalculateBounds();
 
-            Shader urpLit = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+            Shader urpLit = Shader.Find("Universal Render Pipeline/Lit");
+            if (urpLit == null) urpLit = Shader.Find("Standard");
             Material wMat = new Material(urpLit) { name = "Mat_Runtime_HorizonWater" };
             if (wMat.HasProperty("_Cull")) wMat.SetFloat("_Cull", 2f);
             if (wMat.HasProperty("_Smoothness")) wMat.SetFloat("_Smoothness", 0.2f);
-            var waterTex = MM2RuntimeDecoders.LoadTexture(string.IsNullOrEmpty(preferredWaterTex) ? "s_water" : preferredWaterTex);
-            if (waterTex.Texture == null && !string.Equals(preferredWaterTex, "s_water", StringComparison.OrdinalIgnoreCase))
+            string resolvedWaterTexName = string.IsNullOrEmpty(preferredWaterTex) ? "s_water" : preferredWaterTex;
+            var waterTex = MM2RuntimeDecoders.LoadTexture(resolvedWaterTexName);
+            if (waterTex.Texture == null && !string.Equals(resolvedWaterTexName, "s_water", StringComparison.OrdinalIgnoreCase))
             {
-                waterTex = MM2RuntimeDecoders.LoadTexture("s_water");
+                resolvedWaterTexName = "s_water";
+                waterTex = MM2RuntimeDecoders.LoadTexture(resolvedWaterTexName);
             }
-            if (waterTex.Texture == null && !string.Equals(preferredWaterTex, "t_water", StringComparison.OrdinalIgnoreCase))
+            if (waterTex.Texture == null && !string.Equals(resolvedWaterTexName, "t_water", StringComparison.OrdinalIgnoreCase))
             {
-                waterTex = MM2RuntimeDecoders.LoadTexture("t_water");
+                resolvedWaterTexName = "t_water";
+                waterTex = MM2RuntimeDecoders.LoadTexture(resolvedWaterTexName);
             }
             if (waterTex.Texture != null)
             {
                 wMat.mainTexture = waterTex.Texture;
                 if (wMat.HasProperty("_BaseMap")) wMat.SetTexture("_BaseMap", waterTex.Texture);
+                MM2EnvironmentManager.RegisterDynamicMaterial(wMat, resolvedWaterTexName);
             }
             else if (wMat.HasProperty("_BaseColor"))
             {

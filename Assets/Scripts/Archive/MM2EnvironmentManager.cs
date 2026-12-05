@@ -81,6 +81,11 @@ namespace MM2.Archive
             public bool IsRoadOrSidewalk;
             public bool IsGlowOrLamp;
             public float BaseSmoothness;
+            public bool HasAnimatedSequence;
+            public float AnimFps;
+            public Texture2D[] ActiveFrames;
+            public bool ActiveUsingNightFrames;
+            public int LastFrameIndex = -1;
         }
 
         public static MM2EnvironmentManager Instance { get; private set; }
@@ -91,15 +96,35 @@ namespace MM2.Archive
         /// </summary>
         public static float WeatherFriction { get; private set; } = 1.0f;
 
+        /// <summary>
+        /// True when the active player vehicle or camera is underneath a static tunnel, overpass,
+        /// or parking-garage ceiling.
+        /// </summary>
+        public static bool IsPlayerUnderground { get; private set; }
+
+        /// <summary>
+        /// Smooth [0..1] blend factor for subterranean acoustic attenuation &amp; reverb.
+        /// </summary>
+        public static float SubterraneanFactor01 { get; private set; }
+
         public static int CurrentTimeOfDayIndex { get; private set; } = 1; // Noon
         public static int CurrentWeatherIndex { get; private set; } = 0;   // Clear
         public static string CurrentMapName { get; private set; } = "sf";
 
         private static readonly List<RegisteredMaterialEntry> registeredMaterials = new List<RegisteredMaterialEntry>(512);
+        private static readonly List<RegisteredMaterialEntry> animatedMaterials = new List<RegisteredMaterialEntry>(32);
         private static readonly Dictionary<Material, RegisteredMaterialEntry> registeredByMaterial =
             new Dictionary<Material, RegisteredMaterialEntry>();
         private static readonly Dictionary<string, bool> variantExistsCache =
             new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, float> movieFpsCache =
+            new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, Texture2D[]> animatedFramesCache =
+            new Dictionary<string, Texture2D[]>(StringComparer.OrdinalIgnoreCase);
+
+        private float nextSubterraneanProbeTime;
+        private readonly RaycastHit[] ceilingProbeHits = new RaycastHit[8];
+        private ArcadeVehicleController cachedPlayerCar;
 
         private readonly LightConditionSpec[] lightSpecs = new LightConditionSpec[16];
         private readonly FogConditionSpec[] fogSpecs = new FogConditionSpec[16];
@@ -157,6 +182,7 @@ namespace MM2.Archive
         public static void ClearRegisteredMaterials()
         {
             registeredMaterials.Clear();
+            animatedMaterials.Clear();
             registeredByMaterial.Clear();
         }
 
@@ -207,17 +233,26 @@ namespace MM2.Archive
 
             float baseSmooth = mat.HasProperty("_Smoothness") ? mat.GetFloat("_Smoothness") : 0.08f;
 
+            bool hasAnim = VariantTextureExists($"{cleanBase}-0002") || VariantTextureExists($"{cleanBase}-0002_ni");
+            float animFps = hasAnim ? ResolveMovieFps(cleanBase) : 0f;
+
             var entry = new RegisteredMaterialEntry
             {
                 Material = mat,
                 BaseTextureName = cleanBase,
                 IsRoadOrSidewalk = isRoadOrSw,
                 IsGlowOrLamp = isGlowOrLamp,
-                BaseSmoothness = baseSmooth
+                BaseSmoothness = baseSmooth,
+                HasAnimatedSequence = hasAnim,
+                AnimFps = animFps
             };
 
             registeredMaterials.Add(entry);
             registeredByMaterial[mat] = entry;
+            if (hasAnim)
+            {
+                animatedMaterials.Add(entry);
+            }
         }
 
         public static int ParseTimeOfDayIndex(string timeOfDay)
@@ -315,6 +350,12 @@ namespace MM2.Archive
 
             // Handle Cruise Mode real-time '[' (Time of Day) and ']' (Weather) hotkeys
             CheckCruiseHotkeys();
+
+            // Probe for static tunnel/overpass/garage ceilings for subterranean audio zones
+            UpdateSubterraneanProbe(dt);
+
+            // Cycle animated city & water .movie texture sequences (e.g. s_ocean, s_thames, billboards)
+            UpdateAnimatedTextures(Time.time);
 
             // Update rain particle follower and audio crossfade
             UpdateWeatherEffectsAndAudio(dt);
@@ -1295,28 +1336,57 @@ namespace MM2.Archive
                 string targetTex = baseTex;
                 bool usingNightTex = false;
 
-                // 1. Check Weather == 3 (Rainy) -> try <base>_fa (wet road/sidewalk textures)
-                // 2. Check TimeOfDay > 2 (Night) -> try <base>_ni (lit building windows/signs/streetlamps)
-                if (isRainy && VariantTextureExists($"{baseTex}_fa"))
+                Texture2D appliedTex = null;
+                if (entry.HasAnimatedSequence)
                 {
-                    targetTex = $"{baseTex}_fa";
-                }
-                else if (isNight && VariantTextureExists($"{baseTex}_ni"))
-                {
-                    targetTex = $"{baseTex}_ni";
-                    usingNightTex = true;
-                }
-                else if (isEvening && entry.IsGlowOrLamp && VariantTextureExists($"{baseTex}_ni"))
-                {
-                    targetTex = $"{baseTex}_ni";
-                    usingNightTex = true;
+                    bool wantsNightAnim = (isNight || (isEvening && entry.IsGlowOrLamp)) &&
+                        (VariantTextureExists($"{baseTex}-0002_ni") || VariantTextureExists($"{baseTex}-0001_ni"));
+                    Texture2D[] frames = LoadAnimatedSequence(baseTex, wantsNightAnim);
+                    if (frames == null || frames.Length < 2)
+                    {
+                        wantsNightAnim = false;
+                        frames = LoadAnimatedSequence(baseTex, false);
+                    }
+
+                    entry.ActiveFrames = frames;
+                    entry.ActiveUsingNightFrames = wantsNightAnim;
+                    entry.LastFrameIndex = -1;
+                    usingNightTex = wantsNightAnim;
+
+                    if (frames != null && frames.Length > 0)
+                    {
+                        appliedTex = frames[0];
+                        entry.LastFrameIndex = 0;
+                    }
                 }
 
-                var texInfo = MM2RuntimeDecoders.LoadTexture(targetTex);
-                if (texInfo.Texture != null)
+                if (appliedTex == null)
                 {
-                    mat.mainTexture = texInfo.Texture;
-                    if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", texInfo.Texture);
+                    // 1. Check Weather == 3 (Rainy) -> try <base>_fa (wet road/sidewalk textures)
+                    // 2. Check TimeOfDay > 2 (Night) -> try <base>_ni (lit building windows/signs/streetlamps)
+                    if (isRainy && VariantTextureExists($"{baseTex}_fa"))
+                    {
+                        targetTex = $"{baseTex}_fa";
+                    }
+                    else if (isNight && VariantTextureExists($"{baseTex}_ni"))
+                    {
+                        targetTex = $"{baseTex}_ni";
+                        usingNightTex = true;
+                    }
+                    else if (isEvening && entry.IsGlowOrLamp && VariantTextureExists($"{baseTex}_ni"))
+                    {
+                        targetTex = $"{baseTex}_ni";
+                        usingNightTex = true;
+                    }
+
+                    var texInfo = MM2RuntimeDecoders.LoadTexture(targetTex);
+                    appliedTex = texInfo.Texture;
+                }
+
+                if (appliedTex != null)
+                {
+                    mat.mainTexture = appliedTex;
+                    if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", appliedTex);
                 }
 
                 // Subtle wet road sheen in Rainy / Foggy weather without washing out asphalt to grey
@@ -1333,9 +1403,9 @@ namespace MM2.Archive
                 if (entry.IsGlowOrLamp)
                 {
                     mat.EnableKeyword("_EMISSION");
-                    if (texInfo.Texture != null && mat.HasProperty("_EmissionMap"))
+                    if (appliedTex != null && mat.HasProperty("_EmissionMap"))
                     {
-                        mat.SetTexture("_EmissionMap", texInfo.Texture);
+                        mat.SetTexture("_EmissionMap", appliedTex);
                     }
                     float glowIntensity = (isNight || isEvening) ? 1.55f : 0.85f;
                     if (mat.HasProperty("_EmissionColor"))
@@ -1346,9 +1416,9 @@ namespace MM2.Archive
                 else if (usingNightTex)
                 {
                     mat.EnableKeyword("_EMISSION");
-                    if (texInfo.Texture != null && mat.HasProperty("_EmissionMap"))
+                    if (appliedTex != null && mat.HasProperty("_EmissionMap"))
                     {
-                        mat.SetTexture("_EmissionMap", texInfo.Texture);
+                        mat.SetTexture("_EmissionMap", appliedTex);
                     }
                     if (mat.HasProperty("_EmissionColor"))
                     {
@@ -1362,6 +1432,130 @@ namespace MM2.Archive
                         mat.SetColor("_EmissionColor", Color.black);
                     }
                     mat.DisableKeyword("_EMISSION");
+                }
+            }
+        }
+
+        // =====================================================================
+        // ANIMATED CITY TEXTURES (.movie SEQUENCES: WATER, NEON SIGNS, BILLBOARDS)
+        // =====================================================================
+        private static float ResolveMovieFps(string stem)
+        {
+            if (string.IsNullOrEmpty(stem)) return 12f;
+            if (movieFpsCache.TryGetValue(stem, out float cached)) return cached;
+
+            float fps = 12f;
+            string movieText = MM2ArchiveSystem.ReadFileText($"tune/{stem}.movie");
+            if (!string.IsNullOrEmpty(movieText))
+            {
+                string[] lines = movieText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string line = lines[i].Trim();
+                    if (line.StartsWith("rate", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string[] parts = line.Split(new[] { ' ', '\t', ':' }, StringSplitOptions.RemoveEmptyEntries);
+                        if (parts.Length >= 2)
+                        {
+                            float parsed = ParseFloat(parts[1], 12f);
+                            if (parsed > 0.25f) fps = Mathf.Clamp(parsed, 1f, 60f);
+                        }
+                        break;
+                    }
+                }
+            }
+
+            movieFpsCache[stem] = fps;
+            return fps;
+        }
+
+        private static Texture2D[] LoadAnimatedSequence(string stem, bool nightVariant)
+        {
+            if (string.IsNullOrEmpty(stem)) return null;
+            string cacheKey = nightVariant ? $"{stem}_ni" : stem;
+            if (animatedFramesCache.TryGetValue(cacheKey, out Texture2D[] cached))
+            {
+                return cached;
+            }
+
+            var frames = new List<Texture2D>(32);
+            string suffix = nightVariant ? "_ni" : string.Empty;
+            for (int idx = 1; idx <= 64; idx++)
+            {
+                string frameName = $"{stem}-{idx:D4}{suffix}";
+                if (!VariantTextureExists(frameName))
+                {
+                    if (idx == 1 && !nightVariant && VariantTextureExists(stem))
+                    {
+                        var baseTex = MM2RuntimeDecoders.LoadTexture(stem);
+                        if (baseTex.Texture != null)
+                        {
+                            frames.Add(baseTex.Texture);
+                            continue;
+                        }
+                    }
+                    break;
+                }
+
+                var texInfo = MM2RuntimeDecoders.LoadTexture(frameName);
+                if (texInfo.Texture == null) break;
+                frames.Add(texInfo.Texture);
+            }
+
+            Texture2D[] result = frames.Count >= 2 ? frames.ToArray() : null;
+            animatedFramesCache[cacheKey] = result;
+            return result;
+        }
+
+        private static void UpdateAnimatedTextures(float now)
+        {
+            if (animatedMaterials.Count == 0) return;
+
+            for (int i = animatedMaterials.Count - 1; i >= 0; i--)
+            {
+                RegisteredMaterialEntry entry = animatedMaterials[i];
+                if (entry == null || entry.Material == null)
+                {
+                    animatedMaterials.RemoveAt(i);
+                    continue;
+                }
+
+                Texture2D[] frames = entry.ActiveFrames;
+                if (frames == null)
+                {
+                    bool wantsNightAnim = (CurrentTimeOfDayIndex == 3 || (CurrentTimeOfDayIndex == 2 && entry.IsGlowOrLamp)) &&
+                        (VariantTextureExists($"{entry.BaseTextureName}-0002_ni") || VariantTextureExists($"{entry.BaseTextureName}-0001_ni"));
+                    frames = LoadAnimatedSequence(entry.BaseTextureName, wantsNightAnim);
+                    if (frames == null || frames.Length < 2)
+                    {
+                        wantsNightAnim = false;
+                        frames = LoadAnimatedSequence(entry.BaseTextureName, false);
+                    }
+                    entry.ActiveFrames = frames;
+                    entry.ActiveUsingNightFrames = wantsNightAnim;
+                    if (frames == null || frames.Length < 2)
+                    {
+                        entry.HasAnimatedSequence = false;
+                        animatedMaterials.RemoveAt(i);
+                        continue;
+                    }
+                }
+                if (frames.Length < 2) continue;
+
+                float fps = entry.AnimFps > 0.5f ? entry.AnimFps : 12f;
+                int frameIdx = Mathf.FloorToInt(now * fps) % frames.Length;
+                if (frameIdx == entry.LastFrameIndex) continue;
+
+                Texture2D tex = frames[frameIdx];
+                if (tex == null) continue;
+
+                entry.LastFrameIndex = frameIdx;
+                Material mat = entry.Material;
+                mat.mainTexture = tex;
+                if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", tex);
+                if ((entry.ActiveUsingNightFrames || entry.IsGlowOrLamp) && mat.HasProperty("_EmissionMap"))
+                {
+                    mat.SetTexture("_EmissionMap", tex);
                 }
             }
         }
@@ -1560,10 +1754,82 @@ namespace MM2.Archive
             return tex;
         }
 
+        private void UpdateSubterraneanProbe(float dt)
+        {
+            if (Time.time >= nextSubterraneanProbeTime)
+            {
+                nextSubterraneanProbeTime = Time.time + 0.15f;
+
+                bool inMenu = FindFirstObjectByType<MM2MenuController>() != null;
+                if (inMenu)
+                {
+                    IsPlayerUnderground = false;
+                }
+                else
+                {
+                    if (cachedPlayerCar == null)
+                    {
+                        cachedPlayerCar = FindFirstObjectByType<ArcadeVehicleController>();
+                    }
+
+                    Transform probeTf = cachedPlayerCar != null ? cachedPlayerCar.transform : (Camera.main != null ? Camera.main.transform : null);
+                    if (probeTf == null)
+                    {
+                        IsPlayerUnderground = false;
+                    }
+                    else
+                    {
+                        Vector3 basePos = probeTf.position + Vector3.up * 0.9f;
+                        Vector3 flatFwd = probeTf.forward;
+                        flatFwd.y = 0f;
+                        if (flatFwd.sqrMagnitude > 0.001f) flatFwd.Normalize();
+                        else flatFwd = Vector3.forward;
+
+                        int ceilingHitCount = 0;
+                        if (HasStaticCeilingAbove(basePos)) ceilingHitCount++;
+                        if (HasStaticCeilingAbove(basePos + flatFwd * 2.4f)) ceilingHitCount++;
+                        if (HasStaticCeilingAbove(basePos - flatFwd * 2.4f)) ceilingHitCount++;
+
+                        // Require >= 2 of 3 upward probes to strike a static roof so thin poles/signs
+                        // never falsely trigger tunnel acoustics.
+                        IsPlayerUnderground = ceilingHitCount >= 2;
+                    }
+                }
+            }
+
+            float targetFactor = IsPlayerUnderground ? 1f : 0f;
+            SubterraneanFactor01 = Mathf.MoveTowards(SubterraneanFactor01, targetFactor, dt * 3.8f);
+        }
+
+        private bool HasStaticCeilingAbove(Vector3 origin)
+        {
+            int count = Physics.RaycastNonAlloc(
+                origin,
+                Vector3.up,
+                ceilingProbeHits,
+                16.0f,
+                Physics.DefaultRaycastLayers,
+                QueryTriggerInteraction.Ignore
+            );
+
+            for (int i = 0; i < count; i++)
+            {
+                RaycastHit hit = ceilingProbeHits[i];
+                if (hit.collider == null) continue;
+                if (hit.distance < 0.6f) continue;
+                if (hit.rigidbody != null) continue;
+                if (hit.normal.y > -0.35f) continue;
+                if (hit.collider.GetComponentInParent<ArcadeVehicleController>() != null) continue;
+                return true;
+            }
+            return false;
+        }
+
         private void UpdateWeatherEffectsAndAudio(float dt)
         {
             bool inMenu = FindFirstObjectByType<MM2MenuController>() != null;
             Camera cam = Camera.main;
+            float outdoorGain = 1f - SubterraneanFactor01 * 0.88f;
 
             if (CurrentWeatherIndex == 3) // Rainy
             {
@@ -1574,11 +1840,19 @@ namespace MM2.Archive
                     rainRootGo.transform.position = cam.transform.position + Vector3.up * 16f + fwd * 10f;
                 }
 
+                if (rainParticles != null)
+                {
+                    var emission = rainParticles.emission;
+                    emission.enabled = !inMenu && SubterraneanFactor01 < 0.45f;
+                }
+
                 bool isInteriorView = false;
                 if (cam != null)
                 {
                     var chase = cam.GetComponent<ArcadeChaseCamera>();
-                    if (chase != null && chase.currentMode == ArcadeChaseCamera.CameraMode.Bumper)
+                    if (chase != null &&
+                        (chase.currentMode == ArcadeChaseCamera.CameraMode.Bumper ||
+                         chase.currentMode == ArcadeChaseCamera.CameraMode.PovDash))
                     {
                         isInteriorView = true;
                     }
@@ -1586,11 +1860,11 @@ namespace MM2.Archive
 
                 if (rainExtSource != null)
                 {
-                    rainExtSource.volume = inMenu ? 0f : (isInteriorView ? 0.15f : 0.72f);
+                    rainExtSource.volume = inMenu ? 0f : (isInteriorView ? 0.15f : 0.72f) * outdoorGain;
                 }
                 if (rainIntSource != null)
                 {
-                    rainIntSource.volume = inMenu ? 0f : (isInteriorView ? 0.78f : 0.0f);
+                    rainIntSource.volume = inMenu ? 0f : (isInteriorView ? 0.78f : 0.0f) * outdoorGain;
                 }
 
                 // Periodic thunder & subtle lightning flash in Rainy weather
@@ -1599,15 +1873,14 @@ namespace MM2.Archive
                     nextAmbientEventTime = Time.time + UnityEngine.Random.Range(18f, 35f);
                     if (clipThunder != null && sfxOneShotSource != null)
                     {
-                        sfxOneShotSource.PlayOneShot(clipThunder, 0.75f);
-                        lightningFlashIntensity = 0.85f;
+                        sfxOneShotSource.PlayOneShot(clipThunder, 0.75f * outdoorGain);
+                        lightningFlashIntensity = 0.85f * outdoorGain;
                     }
                 }
 
                 if (lightningFlashIntensity > 0.001f && keyLight != null)
                 {
                     lightningFlashIntensity = Mathf.MoveTowards(lightningFlashIntensity, 0f, dt * 3.5f);
-                    int combinedIdx = CurrentWeatherIndex + CurrentTimeOfDayIndex * 4;
                     float baseInt = CurrentTimeOfDayIndex == 3 ? 0.15f : 0.50f;
                     keyLight.intensity = baseInt + lightningFlashIntensity * 1.4f;
                 }
@@ -1616,14 +1889,14 @@ namespace MM2.Archive
             {
                 if (windSource != null)
                 {
-                    windSource.volume = inMenu ? 0f : 0.25f;
+                    windSource.volume = inMenu ? 0f : 0.25f * outdoorGain;
                 }
                 if (!inMenu && Time.time >= nextAmbientEventTime)
                 {
                     nextAmbientEventTime = Time.time + UnityEngine.Random.Range(20f, 38f);
                     if (clipFoghorn != null && sfxOneShotSource != null)
                     {
-                        sfxOneShotSource.PlayOneShot(clipFoghorn, 0.45f);
+                        sfxOneShotSource.PlayOneShot(clipFoghorn, 0.45f * outdoorGain);
                     }
                 }
             }

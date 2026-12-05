@@ -63,6 +63,7 @@ namespace MM2.Vehicle
         private AudioSource heavyAirBrakeSource;
         private AudioSource gearShiftSource;
         private AudioSource reverseWhineSource;
+        private AudioReverbFilter tunnelReverbFilter;
 
         private readonly List<EngineSampleBand> multiSampleBands = new List<EngineSampleBand>(6);
         private bool usingMultiSampleEngine;
@@ -480,6 +481,50 @@ namespace MM2.Vehicle
             UpdateSuspensionAudio();
             UpdateHeavyVehicleAudio(speedMph);
             UpdateHornAndSirenInput();
+            UpdateTunnelReverb();
+        }
+
+        private void UpdateTunnelReverb()
+        {
+            float factor = MM2EnvironmentManager.SubterraneanFactor01;
+            if (factor < 0.02f)
+            {
+                if (tunnelReverbFilter != null && tunnelReverbFilter.enabled)
+                {
+                    tunnelReverbFilter.enabled = false;
+                }
+                return;
+            }
+
+            if (tunnelReverbFilter == null)
+            {
+                tunnelReverbFilter = GetComponent<AudioReverbFilter>();
+                if (tunnelReverbFilter == null)
+                {
+                    tunnelReverbFilter = gameObject.AddComponent<AudioReverbFilter>();
+                }
+                tunnelReverbFilter.reverbPreset = AudioReverbPreset.User;
+                tunnelReverbFilter.dryLevel = 0f;
+                tunnelReverbFilter.roomHF = -420f;
+                tunnelReverbFilter.roomLF = -120f;
+                tunnelReverbFilter.decayTime = 1.65f;
+                tunnelReverbFilter.decayHFRatio = 0.68f;
+                tunnelReverbFilter.reflectionsDelay = 0.018f;
+                tunnelReverbFilter.reverbDelay = 0.032f;
+                tunnelReverbFilter.hfReference = 5000f;
+                tunnelReverbFilter.lfReference = 250f;
+                tunnelReverbFilter.diffusion = 85f;
+                tunnelReverbFilter.density = 90f;
+            }
+
+            if (!tunnelReverbFilter.enabled)
+            {
+                tunnelReverbFilter.enabled = true;
+            }
+
+            tunnelReverbFilter.room = Mathf.Lerp(-3200f, -650f, factor);
+            tunnelReverbFilter.reflectionsLevel = Mathf.Lerp(-2600f, -450f, factor);
+            tunnelReverbFilter.reverbLevel = Mathf.Lerp(-2400f, -350f, factor);
         }
 
         private void UpdateMultiSampleEngine(float speedRatio, float throttle, float damagePitchOffset)
