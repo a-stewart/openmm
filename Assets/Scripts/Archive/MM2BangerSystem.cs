@@ -452,8 +452,13 @@ namespace MM2.Archive
             var subTris = new List<int[]>();
             var mats = new List<Material>();
 
-            foreach (var sec in sections)
+            bool[] sectionHasCoplanarOpposite = (!isFoliageProp && !isGlassProp)
+                ? FindSectionsWithCoplanarOppositeFaces(sections)
+                : null;
+
+            for (int secIdx = 0; secIdx < sections.Count; secIdx++)
             {
+                var sec = sections[secIdx];
                 if (sec.Positions.Count == 0 || sec.Triangles.Count < 3) continue;
 
                 int shIdx = pjBase + sec.ShaderOffset;
@@ -496,8 +501,9 @@ namespace MM2.Archive
                 }
 
                 subTris.Add(tris);
+                bool hasCoplanarOpposite = sectionHasCoplanarOpposite != null && sectionHasCoplanarOpposite[secIdx];
                 bool cullBackfaces = !isFoliageProp && !isGlassProp &&
-                                     (SectionHasCoplanarOppositeFaces(sec) || ShouldCullPropBackfaces(shaderEntry.TextureName));
+                                     (hasCoplanarOpposite || ShouldCullPropBackfaces(shaderEntry.TextureName));
                 mats.Add(GetOrCreatePropMaterial(shaderEntry, isGlassProp, isFoliageProp, cullBackfaces));
             }
 
@@ -517,68 +523,114 @@ namespace MM2.Archive
             return true;
         }
 
-        private static bool SectionHasCoplanarOppositeFaces(MM2RuntimePkgLoader.PkgSection sec)
+        private struct CoplanarTriRecord
         {
-            if (sec == null || sec.Triangles == null || sec.Positions == null) return false;
-            int triIndices = sec.Triangles.Count;
-            if (triIndices < 6 || triIndices > 768) return false;
+            public int SectionIndex;
+            public Vector3 P0;
+            public Vector3 P1;
+            public Vector3 P2;
+            public Vector3 Normal;
+            public Vector3 Center;
+        }
 
-            int posCount = sec.Positions.Count;
-            int triCount = triIndices / 3;
-            for (int a = 0; a < triCount; a++)
+        /// <summary>
+        /// Detects coplanar (or near-coplanar, <= 6 cm apart) opposite-facing triangles both within a
+        /// single section and across different sections (e.g. street signs whose front graphic and rear
+        /// metal backing use separate materials separated by ~1 mm). Both participating sections need
+        /// backface culling enabled so the reversed front face cannot Z-fight through the back face.
+        /// </summary>
+        private static bool[] FindSectionsWithCoplanarOppositeFaces(List<MM2RuntimePkgLoader.PkgSection> sections)
+        {
+            if (sections == null || sections.Count == 0) return null;
+            var result = new bool[sections.Count];
+            var allTris = new List<CoplanarTriRecord>();
+
+            for (int s = 0; s < sections.Count; s++)
             {
-                int a0 = sec.Triangles[a * 3];
-                int a1 = sec.Triangles[a * 3 + 1];
-                int a2 = sec.Triangles[a * 3 + 2];
-                if ((uint)a0 >= (uint)posCount || (uint)a1 >= (uint)posCount || (uint)a2 >= (uint)posCount) continue;
+                var sec = sections[s];
+                if (sec == null || sec.Triangles == null || sec.Positions == null) continue;
+                int triIndices = sec.Triangles.Count;
+                if (triIndices < 3 || triIndices > 768) continue;
 
-                Vector3 pa0 = sec.Positions[a0];
-                Vector3 pa1 = sec.Positions[a1];
-                Vector3 pa2 = sec.Positions[a2];
-                Vector3 na = Vector3.Cross(pa1 - pa0, pa2 - pa0);
-                float naSq = na.sqrMagnitude;
-                if (naSq < 1e-6f) continue;
-                na /= Mathf.Sqrt(naSq);
-                Vector3 ca = (pa0 + pa1 + pa2) * (1f / 3f);
-
-                for (int b = a + 1; b < triCount; b++)
+                int posCount = sec.Positions.Count;
+                int triCount = triIndices / 3;
+                for (int t = 0; t < triCount; t++)
                 {
-                    int b0 = sec.Triangles[b * 3];
-                    int b1 = sec.Triangles[b * 3 + 1];
-                    int b2 = sec.Triangles[b * 3 + 2];
-                    if ((uint)b0 >= (uint)posCount || (uint)b1 >= (uint)posCount || (uint)b2 >= (uint)posCount) continue;
+                    int i0 = sec.Triangles[t * 3];
+                    int i1 = sec.Triangles[t * 3 + 1];
+                    int i2 = sec.Triangles[t * 3 + 2];
+                    if ((uint)i0 >= (uint)posCount || (uint)i1 >= (uint)posCount || (uint)i2 >= (uint)posCount) continue;
 
-                    Vector3 pb0 = sec.Positions[b0];
-                    Vector3 pb1 = sec.Positions[b1];
-                    Vector3 pb2 = sec.Positions[b2];
-                    Vector3 nb = Vector3.Cross(pb1 - pb0, pb2 - pb0);
-                    float nbSq = nb.sqrMagnitude;
-                    if (nbSq < 1e-6f) continue;
-                    nb /= Mathf.Sqrt(nbSq);
+                    Vector3 p0 = sec.Positions[i0];
+                    Vector3 p1 = sec.Positions[i1];
+                    Vector3 p2 = sec.Positions[i2];
+                    Vector3 n = Vector3.Cross(p1 - p0, p2 - p0);
+                    float nSq = n.sqrMagnitude;
+                    if (nSq < 1e-6f) continue;
 
-                    if (Vector3.Dot(na, nb) > -0.85f) continue;
-
-                    Vector3 cb = (pb0 + pb1 + pb2) * (1f / 3f);
-                    if (Mathf.Abs(Vector3.Dot(cb - ca, na)) > 0.06f) continue;
-
-                    if ((cb - ca).sqrMagnitude < 0.04f)
+                    allTris.Add(new CoplanarTriRecord
                     {
-                        return true;
+                        SectionIndex = s,
+                        P0 = p0,
+                        P1 = p1,
+                        P2 = p2,
+                        Normal = n / Mathf.Sqrt(nSq),
+                        Center = (p0 + p1 + p2) * (1f / 3f)
+                    });
+                }
+            }
+
+            int totalTris = allTris.Count;
+            if (totalTris < 2 || totalTris > 1024) return result;
+
+            for (int a = 0; a < totalTris; a++)
+            {
+                CoplanarTriRecord ta = allTris[a];
+                for (int b = a + 1; b < totalTris; b++)
+                {
+                    CoplanarTriRecord tb = allTris[b];
+                    if (result[ta.SectionIndex] && result[tb.SectionIndex]) continue;
+                    if (Vector3.Dot(ta.Normal, tb.Normal) > -0.85f) continue;
+
+                    Vector3 delta = tb.Center - ta.Center;
+                    if (Mathf.Abs(Vector3.Dot(delta, ta.Normal)) > 0.06f) continue;
+
+                    if (delta.sqrMagnitude < 0.04f)
+                    {
+                        result[ta.SectionIndex] = true;
+                        result[tb.SectionIndex] = true;
+                        continue;
                     }
 
                     int sharedVerts = 0;
-                    if ((pa0 - pb0).sqrMagnitude < 0.0004f || (pa0 - pb1).sqrMagnitude < 0.0004f || (pa0 - pb2).sqrMagnitude < 0.0004f) sharedVerts++;
-                    if ((pa1 - pb0).sqrMagnitude < 0.0004f || (pa1 - pb1).sqrMagnitude < 0.0004f || (pa1 - pb2).sqrMagnitude < 0.0004f) sharedVerts++;
-                    if ((pa2 - pb0).sqrMagnitude < 0.0004f || (pa2 - pb1).sqrMagnitude < 0.0004f || (pa2 - pb2).sqrMagnitude < 0.0004f) sharedVerts++;
+                    if (VerticesCoincideInPlane(ta.P0, tb.P0, ta.Normal) ||
+                        VerticesCoincideInPlane(ta.P0, tb.P1, ta.Normal) ||
+                        VerticesCoincideInPlane(ta.P0, tb.P2, ta.Normal)) sharedVerts++;
+                    if (VerticesCoincideInPlane(ta.P1, tb.P0, ta.Normal) ||
+                        VerticesCoincideInPlane(ta.P1, tb.P1, ta.Normal) ||
+                        VerticesCoincideInPlane(ta.P1, tb.P2, ta.Normal)) sharedVerts++;
+                    if (VerticesCoincideInPlane(ta.P2, tb.P0, ta.Normal) ||
+                        VerticesCoincideInPlane(ta.P2, tb.P1, ta.Normal) ||
+                        VerticesCoincideInPlane(ta.P2, tb.P2, ta.Normal)) sharedVerts++;
 
                     if (sharedVerts >= 2)
                     {
-                        return true;
+                        result[ta.SectionIndex] = true;
+                        result[tb.SectionIndex] = true;
                     }
                 }
             }
 
-            return false;
+            return result;
+        }
+
+        private static bool VerticesCoincideInPlane(Vector3 a, Vector3 b, Vector3 planeNormal)
+        {
+            Vector3 d = a - b;
+            float normalDist = Vector3.Dot(d, planeNormal);
+            if (Mathf.Abs(normalDist) > 0.06f) return false;
+            Vector3 inPlane = d - planeNormal * normalDist;
+            return inPlane.sqrMagnitude < 0.0004f;
         }
 
         private static bool ShouldCullPropBackfaces(string rawTexName)
@@ -960,6 +1012,8 @@ namespace MM2.Archive
         [SerializeField] private Vector3 zaAge;
         [SerializeField] private Vector3 origAge;
         private bool isActivated;
+
+        public bool IsActivated => isActivated;
 
         public void Initialize(
             MM2BangerSpec spec,

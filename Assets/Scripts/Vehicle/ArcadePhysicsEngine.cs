@@ -168,7 +168,15 @@ namespace MM2.Vehicle
             float speedMph = rb.linearVelocity.magnitude * 2.23694f;
             float forwardSpeed = Vector3.Dot(rb.linearVelocity, tf.forward);
 
-            StepDiscreteSteeringFilter(input.RawSteer, input.Handbrake, dt);
+            if (input.IsAnalogWheel)
+            {
+                currentSteer = Mathf.Clamp(input.RawSteer, -1f, 1f);
+                discreteSteerState = currentSteer;
+            }
+            else
+            {
+                StepDiscreteSteeringFilter(input.RawSteer, input.Handbrake, dt);
+            }
             StepMM2Physics(input, forwardSpeed, speedMph, dt);
             ApplySteering(input.RawSteer, input.Handbrake, speedMph, dt);
             ApplyDriveAndBrakes(input, speedMph, dt);

@@ -668,14 +668,7 @@ namespace MM2.Vehicle
         private void CheckMirrorToggleInput()
         {
             if (Time.timeScale < 0.01f) return;
-            bool toggled = false;
-#if ENABLE_INPUT_SYSTEM
-            var kb = Keyboard.current;
-            if (kb != null && kb.backspaceKey.wasPressedThisFrame) toggled = true;
-#else
-            if (Input.GetKeyDown(KeyCode.Backspace)) toggled = true;
-#endif
-            if (toggled)
+            if (MM2.UI.MM2Input.WasMirrorTogglePressedThisFrame())
             {
                 mirrorUserEnabled = !mirrorUserEnabled;
                 if (mirrorUserEnabled)

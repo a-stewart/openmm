@@ -951,25 +951,7 @@ namespace MM2.Vehicle
             var raceMgr = MM2.UI.MM2RaceManager.Instance;
             if (raceMgr != null && raceMgr.IsRaceFinished) return;
 
-            bool hornPressed = false;
-            bool hornJustPressed = false;
-#if ENABLE_INPUT_SYSTEM
-            var kb = Keyboard.current;
-            if (kb != null)
-            {
-                if (kb.hKey.isPressed || kb.enterKey.isPressed || kb.numpadEnterKey.isPressed) hornPressed = true;
-                if (kb.hKey.wasPressedThisFrame || kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame) hornJustPressed = true;
-            }
-            var gp = Gamepad.current;
-            if (gp != null)
-            {
-                if (gp.buttonWest.isPressed) hornPressed = true;
-                if (gp.buttonWest.wasPressedThisFrame) hornJustPressed = true;
-            }
-#else
-            if (Input.GetKey(KeyCode.H) || Input.GetKey(KeyCode.Return) || Input.GetKey(KeyCode.KeypadEnter)) hornPressed = true;
-            if (Input.GetKeyDown(KeyCode.H) || Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) hornJustPressed = true;
-#endif
+            MM2.UI.MM2Input.ReadHornAndSiren(out bool hornPressed, out bool hornJustPressed);
             if (controller.HasSirens)
             {
                 if (hornJustPressed && !ArcadeVehicleController.IsInputLocked)

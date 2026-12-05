@@ -284,23 +284,23 @@ namespace MM2.CameraSystem
                 if (isSinking)
                 {
                     desiredPos.y = Mathf.Max(desiredPos.y, raceMgr.WaterSurfaceY + 3.0f);
+                    desiredPos = ResolveCameraPosition(focusCenter, desiredPos, 0f, minDistance: 2.2f, checkGround: false);
                 }
                 else
                 {
-                    desiredPos = EnsureAboveGround(target.position, desiredPos, 1.15f);
+                    desiredPos = ResolveCameraPosition(focusCenter, desiredPos, 1.15f, minDistance: 2.2f, checkGround: true);
                 }
-
-                desiredPos = PreventBuildingAndTerrainClipping(focusCenter, desiredPos, minDistance: 2.2f);
 
                 float posLerpRate = isCruiseZoomingIn ? 8.5f : 4.5f;
                 float rotLerpRate = isCruiseZoomingIn ? 9.0f : 5.0f;
 
                 Vector3 nextPos = Vector3.Lerp(transform.position, desiredPos, Time.deltaTime * posLerpRate);
-                if (!isSinking)
-                {
-                    nextPos = EnsureAboveGround(target.position, nextPos, 1.15f);
-                }
-                transform.position = PreventBuildingAndTerrainClipping(focusCenter, nextPos, minDistance: 2.2f);
+                transform.position = ResolveCameraPosition(
+                    focusCenter,
+                    nextPos,
+                    1.15f,
+                    minDistance: 2.2f,
+                    checkGround: !isSinking);
 
                 Vector3 lookTarget = focusCenter + Vector3.up * (isSinking ? 0.45f : 0.75f);
                 Vector3 toLook = lookTarget - transform.position;
@@ -406,12 +406,20 @@ namespace MM2.CameraSystem
 
                 Quaternion trailRot = Quaternion.LookRotation(trailDir, Vector3.up);
                 Vector3 targetPosition = target.position + trailRot * dynamicOffset;
-                targetPosition = EnsureAboveGround(target.position, targetPosition, baseOffset.y * 0.65f);
-                targetPosition = PreventBuildingAndTerrainClipping(target.position, targetPosition, minDistance: 2.0f);
+                targetPosition = ResolveCameraPosition(
+                    target.position,
+                    targetPosition,
+                    baseOffset.y * 0.65f,
+                    minDistance: 2.0f,
+                    checkGround: true);
 
                 Vector3 nextPos = Vector3.Lerp(transform.position, targetPosition, Time.deltaTime * followPositionDamping);
-                nextPos = EnsureAboveGround(target.position, nextPos, 1.15f);
-                transform.position = PreventBuildingAndTerrainClipping(target.position, nextPos, minDistance: 2.0f);
+                transform.position = ResolveCameraPosition(
+                    target.position,
+                    nextPos,
+                    1.15f,
+                    minDistance: 2.0f,
+                    checkGround: true);
 
                 // Pitch lookTarget down the hill when going downhill (and slightly up on uphills)
                 // so the camera looks down over the car's roof onto the downhill road ahead.
@@ -426,140 +434,266 @@ namespace MM2.CameraSystem
             SyncDashboard(isPostEventOrbit: false);
         }
 
-        private Vector3 EnsureAboveGround(Vector3 carPos, Vector3 camPos, float minClearance)
+        /// <summary>
+        /// Keeps the chase camera above the road/terrain, drops vertically underneath low overhead
+        /// obstacles (tunnels, carparks, overpasses, entrance portals) while preserving the horizontal
+        /// distance behind the vehicle, and only pulls forward when a vertical wall blocks the view.
+        /// </summary>
+        private Vector3 ResolveCameraPosition(
+            Vector3 focusPos,
+            Vector3 camPos,
+            float desiredGroundClearance,
+            float minDistance,
+            bool checkGround)
         {
             Transform carRoot = target != null ? target.root : null;
+            const float ceilingClearance = 0.42f;
+            const float minFloorClearance = 0.50f;
+            const float probeRadius = 0.28f;
+            const float wallClearance = 0.38f;
 
-            // 1. Linecast from above the car to the camera to prevent clipping into steep hill crests behind the car
-            Vector3 anchor = carPos + Vector3.up * computedRoofHeight;
-            Vector3 toCam = camPos - anchor;
-            float dist = toCam.magnitude;
-            if (dist > 0.2f)
+            // Estimate the road elevation at (camPos.x, camPos.z) along the vehicle's current slope
+            // so ceiling and floor probes stay inside the driveable corridor on ramps and hills.
+            float expectedFloorY = focusPos.y;
+            if (target != null && target.up.y > 0.5f)
             {
-                RaycastHit[] lineHits = Physics.SphereCastAll(
-                    anchor,
-                    0.28f,
-                    toCam / dist,
-                    dist,
+                Vector3 carFwdFlat = new Vector3(target.forward.x, 0f, target.forward.z);
+                if (carFwdFlat.sqrMagnitude > 0.001f)
+                {
+                    carFwdFlat.Normalize();
+                    Vector3 horizOffset = new Vector3(camPos.x - focusPos.x, 0f, camPos.z - focusPos.z);
+                    float behindDist = Vector3.Dot(horizOffset, -carFwdFlat);
+                    float slopeDelta = Mathf.Clamp(behindDist * (-target.forward.y), -3.5f, 3.5f);
+                    expectedFloorY = focusPos.y + slopeDelta;
+                }
+            }
+
+            float airProbeOffset = Mathf.Clamp(computedRoofHeight * 0.65f, 0.55f, 1.35f);
+            Vector3 carCeilOrigin = focusPos + Vector3.up * airProbeOffset;
+            Vector3 camCeilOrigin = new Vector3(camPos.x, expectedFloorY + airProbeOffset, camPos.z);
+
+            // Check whether camCeilOrigin is buried inside a rising hill behind the car; if so,
+            // do not mistake the underside of the hill for a tunnel ceiling.
+            bool camProbeUnderHill = false;
+            Vector3 carToCamAir = camCeilOrigin - carCeilOrigin;
+            float carToCamAirDist = carToCamAir.magnitude;
+            if (carToCamAirDist > 0.2f)
+            {
+                RaycastHit[] slopeHits = Physics.RaycastAll(
+                    carCeilOrigin,
+                    carToCamAir / carToCamAirDist,
+                    carToCamAirDist,
                     Physics.DefaultRaycastLayers,
                     QueryTriggerInteraction.Ignore);
 
-                for (int i = 0; i < lineHits.Length; i++)
+                for (int i = 0; i < slopeHits.Length; i++)
                 {
-                    RaycastHit hit = lineHits[i];
-                    if (carRoot != null && hit.transform.root == carRoot) continue;
-                    // If a ground/hill surface is hit (normal pointing mostly upward), lift camera above that surface
+                    RaycastHit hit = slopeHits[i];
+                    if (ShouldIgnoreCameraObstacle(hit.collider, carRoot)) continue;
                     if (hit.normal.y > 0.35f)
                     {
-                        float requiredY = hit.point.y + minClearance;
-                        if (camPos.y < requiredY) camPos.y = requiredY;
+                        camProbeUnderHill = true;
+                        break;
                     }
                 }
             }
 
-            // 2. Vertical raycast from above the camera downward to ensure camera stays above the road/terrain beneath it
-            Vector3 rayOrigin = new Vector3(camPos.x, Mathf.Max(camPos.y + 6.0f, carPos.y + 8.0f), camPos.z);
-            RaycastHit[] downHits = Physics.RaycastAll(
-                rayOrigin,
-                Vector3.down,
-                16.0f,
-                Physics.DefaultRaycastLayers,
-                QueryTriggerInteraction.Ignore);
-
-            for (int i = 0; i < downHits.Length; i++)
-            {
-                RaycastHit hit = downHits[i];
-                if (carRoot != null && hit.transform.root == carRoot) continue;
-                if (hit.normal.y > 0.35f && hit.point.y < carPos.y + 6.5f)
-                {
-                    float requiredY = hit.point.y + minClearance;
-                    if (camPos.y < requiredY) camPos.y = requiredY;
-                }
-            }
-
-            return camPos;
-        }
-
-        /// <summary>
-        /// Casts from above the vehicle center toward the desired camera position and stops the camera
-        /// in front of any building facade, tunnel wall/ceiling, bridge abutment, or terrain face.
-        /// </summary>
-        private Vector3 PreventBuildingAndTerrainClipping(Vector3 focusPos, Vector3 camPos, float minDistance)
-        {
-            Transform carRoot = target != null ? target.root : null;
-            Vector3 anchor = focusPos + Vector3.up * Mathf.Max(1.25f, computedLookHeight);
-            Vector3 toCam = camPos - anchor;
-            float dist = toCam.magnitude;
-            if (dist <= 0.25f) return camPos;
-
-            Vector3 dir = toCam / dist;
-            const float probeRadius = 0.28f;
-            const float wallClearance = 0.38f;
+            bool hasCarCeiling;
+            float carCeilingY;
+            bool hasCamCeiling = false;
+            float camCeilingY = 0f;
 
             bool prevBackfaces = Physics.queriesHitBackfaces;
             Physics.queriesHitBackfaces = true;
             try
             {
-                float closestHitDist = dist;
-                Vector3 closestHitNormal = -dir;
-                bool foundObstacle = false;
-
-                // 1. Raycast catches single-sided building walls or terrain faces even at very close range
-                RaycastHit[] rayHits = Physics.RaycastAll(
-                    anchor,
-                    dir,
-                    dist,
-                    Physics.DefaultRaycastLayers,
-                    QueryTriggerInteraction.Ignore);
-
-                for (int i = 0; i < rayHits.Length; i++)
+                hasCarCeiling = TryFindCeilingAbove(carCeilOrigin, 12.0f, carRoot, out carCeilingY);
+                if (!camProbeUnderHill)
                 {
-                    RaycastHit hit = rayHits[i];
-                    if (ShouldIgnoreCameraObstacle(hit.collider, carRoot)) continue;
-                    if (hit.distance < closestHitDist)
+                    hasCamCeiling = TryFindCeilingAbove(camCeilOrigin, 12.0f, carRoot, out camCeilingY);
+                }
+            }
+            finally
+            {
+                Physics.queriesHitBackfaces = prevBackfaces;
+            }
+
+            bool hasGroundHit = false;
+            float groundY = expectedFloorY;
+
+            if (checkGround)
+            {
+                // 1. Linecast from above the car to the camera to prevent clipping into steep hill crests behind the car
+                Vector3 crestAnchor = focusPos + Vector3.up * computedRoofHeight;
+                if (hasCarCeiling)
+                {
+                    crestAnchor.y = Mathf.Min(crestAnchor.y, carCeilingY - 0.25f);
+                }
+
+                Vector3 toCamCrest = camPos - crestAnchor;
+                float crestDist = toCamCrest.magnitude;
+                if (crestDist > 0.2f)
+                {
+                    RaycastHit[] lineHits = Physics.SphereCastAll(
+                        crestAnchor,
+                        probeRadius,
+                        toCamCrest / crestDist,
+                        crestDist,
+                        Physics.DefaultRaycastLayers,
+                        QueryTriggerInteraction.Ignore);
+
+                    for (int i = 0; i < lineHits.Length; i++)
                     {
-                        closestHitDist = hit.distance;
-                        closestHitNormal = hit.normal;
-                        foundObstacle = true;
+                        RaycastHit hit = lineHits[i];
+                        if (ShouldIgnoreCameraObstacle(hit.collider, carRoot)) continue;
+                        if (hit.normal.y > 0.35f)
+                        {
+                            if (hasCamCeiling && hit.point.y >= camCeilingY - 0.35f) continue;
+                            if (!hasGroundHit || hit.point.y > groundY)
+                            {
+                                groundY = hit.point.y;
+                                hasGroundHit = true;
+                            }
+                        }
                     }
                 }
 
-                // 2. SphereCast keeps a safety margin around the camera lens near building corners and ledges
-                RaycastHit[] sphereHits = Physics.SphereCastAll(
-                    anchor,
-                    probeRadius,
-                    dir,
-                    dist,
+                // 2. Vertical raycast downward at (camPos.x, camPos.z).
+                // When a ceiling exists overhead, start strictly BELOW the ceiling so tunnel roofs,
+                // overpasses, and upper carpark decks are never mistaken for the road beneath the camera.
+                float rayTopY = hasCamCeiling
+                    ? (camCeilingY - 0.10f)
+                    : Mathf.Max(camPos.y + 4.0f, expectedFloorY + 6.0f);
+                float maxValidGroundY = hasCamCeiling
+                    ? (camCeilingY - 0.50f)
+                    : (expectedFloorY + 5.0f);
+                float rayLength = hasCamCeiling ? 12.0f : 16.0f;
+
+                RaycastHit[] downHits = Physics.RaycastAll(
+                    new Vector3(camPos.x, rayTopY, camPos.z),
+                    Vector3.down,
+                    rayLength,
                     Physics.DefaultRaycastLayers,
                     QueryTriggerInteraction.Ignore);
 
-                for (int i = 0; i < sphereHits.Length; i++)
+                for (int i = 0; i < downHits.Length; i++)
                 {
-                    RaycastHit hit = sphereHits[i];
+                    RaycastHit hit = downHits[i];
                     if (ShouldIgnoreCameraObstacle(hit.collider, carRoot)) continue;
-                    if (hit.distance < closestHitDist)
+                    if (hit.normal.y > 0.35f && hit.point.y < maxValidGroundY)
                     {
-                        closestHitDist = hit.distance;
-                        closestHitNormal = hit.normal;
-                        foundObstacle = true;
+                        if (!hasGroundHit || hit.point.y > groundY)
+                        {
+                            groundY = hit.point.y;
+                            hasGroundHit = true;
+                        }
                     }
                 }
 
-                if (foundObstacle)
+                if (hasGroundHit)
                 {
-                    float clampedDist = Mathf.Max(minDistance, closestHitDist - wallClearance);
-                    clampedDist = Mathf.Min(clampedDist, closestHitDist);
-                    camPos = anchor + dir * clampedDist;
+                    float effectiveClearance = desiredGroundClearance;
+                    if (hasCamCeiling)
+                    {
+                        float availableHeadroom = (camCeilingY - groundY) - ceilingClearance;
+                        effectiveClearance = Mathf.Min(desiredGroundClearance, Mathf.Max(minFloorClearance, availableHeadroom));
+                    }
 
-                    // Nudge slightly away from the surface normal so the camera near clip plane doesn't peek inside the wall
-                    if ( Vector3.Dot(closestHitNormal, -dir) > 0f )
+                    float requiredY = groundY + effectiveClearance;
+                    if (camPos.y < requiredY) camPos.y = requiredY;
+                }
+            }
+
+            // Clamp vertically underneath any ceiling directly above the camera without changing horizontal distance.
+            if (hasCamCeiling)
+            {
+                float maxAllowedY = camCeilingY - ceilingClearance;
+                float floorBoundY = (hasGroundHit ? groundY : expectedFloorY) + minFloorClearance;
+                if (maxAllowedY < floorBoundY)
+                {
+                    // Extremely tight gap: center vertically between floor and ceiling
+                    maxAllowedY = (camCeilingY + (hasGroundHit ? groundY : expectedFloorY)) * 0.5f;
+                }
+
+                if (camPos.y > maxAllowedY)
+                {
+                    camPos.y = maxAllowedY;
+                }
+            }
+
+            // 3. Check line-of-sight from the vehicle anchor to the camera.
+            // If an overhead obstacle (tunnel portal, low bridge, sloped ramp ceiling) blocks the ray,
+            // drop the camera vertically at the same horizontal distance before ever pulling it forward.
+            Vector3 anchor = focusPos + Vector3.up * Mathf.Max(1.15f, computedLookHeight);
+            if (hasCarCeiling)
+            {
+                anchor.y = Mathf.Min(anchor.y, carCeilingY - 0.25f);
+            }
+
+            Vector3 toCam = camPos - anchor;
+            float dist = toCam.magnitude;
+            if (dist <= 0.25f) return camPos;
+
+            Physics.queriesHitBackfaces = true;
+            try
+            {
+                if (!HasCameraObstruction(anchor, camPos, carRoot, probeRadius, out float highDist, out Vector3 highNormal))
+                {
+                    return camPos;
+                }
+
+                float minCamY = Mathf.Min((hasGroundHit ? groundY : expectedFloorY) + minFloorClearance, anchor.y);
+                if (camPos.y > minCamY + 0.05f)
+                {
+                    Vector3 lowCandidate = new Vector3(camPos.x, minCamY, camPos.z);
+                    bool lowBlocked = HasCameraObstruction(anchor, lowCandidate, carRoot, probeRadius, out float lowDist, out Vector3 lowNormal);
+
+                    if (!lowBlocked)
                     {
-                        camPos += closestHitNormal * 0.12f;
+                        // Pure overhead obstacle: drop vertically while keeping the exact same distance behind the car.
+                        camPos.y = FindHighestClearY(anchor, camPos.x, camPos.z, minCamY, camPos.y, carRoot, probeRadius);
+                        return camPos;
                     }
-                    else
+
+                    if (lowDist > highDist + 0.35f)
                     {
-                        camPos -= closestHitNormal * 0.12f;
+                        // Both a closer overhead obstacle and a further wall/pillar: pull horizontally only
+                        // to the wall distance, then drop vertically underneath the overhead obstacle.
+                        Vector3 toLow = lowCandidate - anchor;
+                        float lowTotalDist = toLow.magnitude;
+                        if (lowTotalDist > 0.25f)
+                        {
+                            Vector3 lowDir = toLow / lowTotalDist;
+                            float safeLowDist = Mathf.Min(lowDist, Mathf.Max(minDistance, lowDist - wallClearance));
+                            Vector3 pulledLow = anchor + lowDir * safeLowDist;
+                            Vector3 horizNudge = new Vector3(lowNormal.x, 0f, lowNormal.z);
+                            if (horizNudge.sqrMagnitude > 1e-4f)
+                            {
+                                horizNudge.Normalize();
+                                if (Vector3.Dot(horizNudge, -lowDir) > 0f) pulledLow += horizNudge * 0.12f;
+                                else pulledLow -= horizNudge * 0.12f;
+                            }
+
+                            float clearY = FindHighestClearY(anchor, pulledLow.x, pulledLow.z, pulledLow.y, camPos.y, carRoot, probeRadius);
+                            return new Vector3(pulledLow.x, clearY, pulledLow.z);
+                        }
                     }
+                }
+
+                // True vertical wall/building/terrain obstruction behind the car: pull forward in front of it.
+                Vector3 dir = toCam / dist;
+                float clampedDist = Mathf.Max(minDistance, highDist - wallClearance);
+                clampedDist = Mathf.Min(clampedDist, highDist);
+                camPos = anchor + dir * clampedDist;
+
+                // Nudge slightly away from the surface normal so the camera near clip plane doesn't peek inside the wall
+                if (Vector3.Dot(highNormal, -dir) > 0f)
+                {
+                    camPos += highNormal * 0.12f;
+                }
+                else
+                {
+                    camPos -= highNormal * 0.12f;
                 }
             }
             finally
@@ -568,6 +702,125 @@ namespace MM2.CameraSystem
             }
 
             return camPos;
+        }
+
+        private static bool TryFindCeilingAbove(Vector3 origin, float maxHeight, Transform carRoot, out float ceilingY)
+        {
+            ceilingY = float.MaxValue;
+            bool found = false;
+
+            RaycastHit[] upHits = Physics.RaycastAll(
+                origin,
+                Vector3.up,
+                maxHeight,
+                Physics.DefaultRaycastLayers,
+                QueryTriggerInteraction.Ignore);
+
+            for (int i = 0; i < upHits.Length; i++)
+            {
+                RaycastHit hit = upHits[i];
+                if (ShouldIgnoreCameraObstacle(hit.collider, carRoot)) continue;
+                // Require a ceiling/roof/overpass surface rather than grazing a vertical wall
+                if (Mathf.Abs(hit.normal.y) < 0.25f) continue;
+                if (hit.point.y <= origin.y + 0.05f) continue;
+                if (hit.point.y < ceilingY)
+                {
+                    ceilingY = hit.point.y;
+                    found = true;
+                }
+            }
+
+            return found;
+        }
+
+        private static bool HasCameraObstruction(
+            Vector3 anchor,
+            Vector3 candidate,
+            Transform carRoot,
+            float probeRadius,
+            out float closestHitDist,
+            out Vector3 closestHitNormal)
+        {
+            Vector3 toCand = candidate - anchor;
+            float dist = toCand.magnitude;
+            closestHitDist = dist;
+            closestHitNormal = dist > 1e-4f ? (-toCand / dist) : Vector3.forward;
+            if (dist <= 0.25f) return false;
+
+            Vector3 dir = toCand / dist;
+            bool foundObstacle = false;
+
+            // 1. Raycast catches single-sided building walls, tunnel roofs, or terrain faces even at very close range
+            RaycastHit[] rayHits = Physics.RaycastAll(
+                anchor,
+                dir,
+                dist,
+                Physics.DefaultRaycastLayers,
+                QueryTriggerInteraction.Ignore);
+
+            for (int i = 0; i < rayHits.Length; i++)
+            {
+                RaycastHit hit = rayHits[i];
+                if (ShouldIgnoreCameraObstacle(hit.collider, carRoot)) continue;
+                if (hit.distance < closestHitDist)
+                {
+                    closestHitDist = hit.distance;
+                    closestHitNormal = hit.normal;
+                    foundObstacle = true;
+                }
+            }
+
+            // 2. SphereCast keeps a safety margin around the camera lens near ceilings, ledges, and building corners
+            RaycastHit[] sphereHits = Physics.SphereCastAll(
+                anchor,
+                probeRadius,
+                dir,
+                dist,
+                Physics.DefaultRaycastLayers,
+                QueryTriggerInteraction.Ignore);
+
+            for (int i = 0; i < sphereHits.Length; i++)
+            {
+                RaycastHit hit = sphereHits[i];
+                if (ShouldIgnoreCameraObstacle(hit.collider, carRoot)) continue;
+                if (hit.distance < closestHitDist)
+                {
+                    closestHitDist = hit.distance;
+                    closestHitNormal = hit.normal;
+                    foundObstacle = true;
+                }
+            }
+
+            return foundObstacle;
+        }
+
+        private static float FindHighestClearY(
+            Vector3 anchor,
+            float camX,
+            float camZ,
+            float minY,
+            float maxY,
+            Transform carRoot,
+            float probeRadius)
+        {
+            float lo = minY;
+            float hi = maxY;
+            for (int iter = 0; iter < 6; iter++)
+            {
+                float mid = (lo + hi) * 0.5f;
+                Vector3 testPos = new Vector3(camX, mid, camZ);
+                if (!HasCameraObstruction(anchor, testPos, carRoot, probeRadius, out _, out _))
+                {
+                    lo = mid;
+                }
+                else
+                {
+                    hi = mid;
+                }
+            }
+
+            // Leave a small headroom cushion below the obstacle so the top of the frustum stays clear
+            return Mathf.Max(minY, lo - 0.08f);
         }
 
         private static bool ShouldIgnoreCameraObstacle(Collider col, Transform carRoot)
@@ -582,16 +835,7 @@ namespace MM2.CameraSystem
 
         private void CheckModeSwitch()
         {
-            bool switchView = false;
-#if ENABLE_INPUT_SYSTEM
-            var kb = Keyboard.current;
-            if (kb != null && kb.cKey.wasPressedThisFrame) switchView = true;
-            var gp = Gamepad.current;
-            if (gp != null && gp.buttonNorth.wasPressedThisFrame) switchView = true;
-#else
-            if (Input.GetKeyDown(KeyCode.C)) switchView = true;
-#endif
-            if (switchView)
+            if (MM2.UI.MM2Input.WasCameraSwitchPressedThisFrame())
             {
                 currentMode = (CameraMode)(((int)currentMode + 1) % 4);
             }

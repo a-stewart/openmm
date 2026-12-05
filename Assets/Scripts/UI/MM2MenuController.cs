@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using UnityEngine;
 using UnityEngine.UI;
@@ -181,6 +182,32 @@ namespace MM2.UI
         }
     }
 
+    public enum MM2ControlAction
+    {
+        Accelerate = 0,
+        BrakeReverse = 1,
+        SteerLeft = 2,
+        SteerRight = 3,
+        Handbrake = 4,
+        ShiftUp = 5,
+        ShiftDown = 6,
+        HornSiren = 7,
+        Headlights = 8,
+        CameraView = 9,
+        RearViewMirror = 10,
+        MinimapToggle = 11,
+        MinimapZoom = 12,
+        MinimapMode = 13,
+        PauseMenu = 14
+    }
+
+    [Serializable]
+    public class MM2BindingOverride
+    {
+        public string Action;
+        public string Binding;
+    }
+
     [Serializable]
     public class MM2SettingsData
     {
@@ -193,7 +220,15 @@ namespace MM2.UI
         public bool ShowFpsCounter = false;
         public bool EnableDebugMode = false;
         public bool EnableVehicleReflections = false;
+        public int RoomVisibilityMode = 1; // 0 = Visible CPVS Rooms (MM2 Default), 1 = 2 Hops (Extended), 2 = 3 Hops, 3 = Full Map
         public int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
+        public int InputDevice = 0; // 0 = Keyboard, 1 = Controller, 2 = Racing Wheel
+        public int WheelSensitivity = 0; // 0 = Standard (1:1), 1 = Medium (1.5x), 2 = High (2.2x)
+        public int SteeringSensitivity = 50; // 0..100 (50 = 1.0x default)
+        public int ControllerDeadZone = 20;  // 0..100 (20 = default deadzone)
+        public List<MM2BindingOverride> KeyboardBindings = new List<MM2BindingOverride>();
+        public List<MM2BindingOverride> ControllerBindings = new List<MM2BindingOverride>();
+        public List<MM2BindingOverride> WheelBindings = new List<MM2BindingOverride>();
     }
 
     /// <summary>
@@ -232,7 +267,14 @@ namespace MM2.UI
         public static bool ShowFpsCounter = false;
         public static bool EnableDebugMode = false;
         public static bool EnableVehicleReflections = false;
+        public static int RoomVisibilityMode = 1; // 0 = Visible CPVS Rooms (MM2 Default), 1 = 2 Hops (Extended), 2 = 3 Hops, 3 = Full Map
         public static int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
+        public static int InputDevice = 0; // 0 = Keyboard, 1 = Controller, 2 = Racing Wheel
+        public static int WheelSensitivity = 0; // 0 = Standard (1:1), 1 = Medium (1.5x), 2 = High (2.2x)
+        public static int SteeringSensitivity = 50; // 0..100 (50 = 1.0x default)
+        public static int ControllerDeadZone = 20;  // 0..100 (20 = default deadzone)
+        public static bool IsControllerEnabled => InputDevice == 1;
+        public static bool IsWheelEnabled => InputDevice == 2;
         public static int SavedDisplayIndex = -1;
         public static string SavedDisplayName = "";
         public static int SavedWindowMode = -1; // -1 = Default, 0 = FullScreenWindow, 1 = ExclusiveFullScreen, 2 = Windowed
@@ -325,7 +367,15 @@ namespace MM2.UI
                         ShowFpsCounter = data.ShowFpsCounter;
                         EnableDebugMode = data.EnableDebugMode;
                         EnableVehicleReflections = data.EnableVehicleReflections;
+                        RoomVisibilityMode = Mathf.Clamp(data.RoomVisibilityMode, 0, 3);
                         PhysicsEngine = Mathf.Clamp(data.PhysicsEngine, 0, 1);
+                        InputDevice = Mathf.Clamp(data.InputDevice, 0, 2);
+                        WheelSensitivity = Mathf.Clamp(data.WheelSensitivity, 0, 2);
+                        SteeringSensitivity = Mathf.Clamp(data.SteeringSensitivity, 0, 100);
+                        ControllerDeadZone = Mathf.Clamp(data.ControllerDeadZone, 0, 100);
+                        MM2Input.ImportBindings(0, data.KeyboardBindings);
+                        MM2Input.ImportBindings(1, data.ControllerBindings);
+                        MM2Input.ImportBindings(2, data.WheelBindings);
                         SavedDisplayIndex = data.DisplayIndex;
                         SavedDisplayName = data.DisplayName ?? "";
                         SavedWindowMode = data.WindowMode;
@@ -382,7 +432,15 @@ namespace MM2.UI
                     ShowFpsCounter = ShowFpsCounter,
                     EnableDebugMode = EnableDebugMode,
                     EnableVehicleReflections = EnableVehicleReflections,
-                    PhysicsEngine = Mathf.Clamp(PhysicsEngine, 0, 1)
+                    RoomVisibilityMode = Mathf.Clamp(RoomVisibilityMode, 0, 3),
+                    PhysicsEngine = Mathf.Clamp(PhysicsEngine, 0, 1),
+                    InputDevice = Mathf.Clamp(InputDevice, 0, 2),
+                    WheelSensitivity = Mathf.Clamp(WheelSensitivity, 0, 2),
+                    SteeringSensitivity = Mathf.Clamp(SteeringSensitivity, 0, 100),
+                    ControllerDeadZone = Mathf.Clamp(ControllerDeadZone, 0, 100),
+                    KeyboardBindings = MM2Input.ExportBindings(0),
+                    ControllerBindings = MM2Input.ExportBindings(1),
+                    WheelBindings = MM2Input.ExportBindings(2)
                 };
                 string json = JsonUtility.ToJson(data, true);
                 File.WriteAllText(path, json);
@@ -608,6 +666,1718 @@ namespace MM2.UI
     }
 
     /// <summary>
+    /// Centralized gameplay and menu input layer supporting selectable Keyboard, Controller, or Racing Wheel
+    /// modes (persisted via MM2GameSession.InputDevice in settings.json).
+    /// </summary>
+    public static class MM2Input
+    {
+        public static readonly MM2ControlAction[] AllActions =
+        {
+            MM2ControlAction.Accelerate,
+            MM2ControlAction.BrakeReverse,
+            MM2ControlAction.SteerLeft,
+            MM2ControlAction.SteerRight,
+            MM2ControlAction.Handbrake,
+            MM2ControlAction.ShiftUp,
+            MM2ControlAction.ShiftDown,
+            MM2ControlAction.HornSiren,
+            MM2ControlAction.Headlights,
+            MM2ControlAction.CameraView,
+            MM2ControlAction.RearViewMirror,
+            MM2ControlAction.MinimapToggle,
+            MM2ControlAction.MinimapZoom,
+            MM2ControlAction.MinimapMode,
+            MM2ControlAction.PauseMenu
+        };
+
+        private static readonly Dictionary<MM2ControlAction, string> _kbBindings = new Dictionary<MM2ControlAction, string>();
+        private static readonly Dictionary<MM2ControlAction, string> _gpBindings = new Dictionary<MM2ControlAction, string>();
+        private static readonly Dictionary<MM2ControlAction, string> _wheelBindings = new Dictionary<MM2ControlAction, string>();
+        private static bool _bindingsInitialized = false;
+
+        public static string GetActionDisplayName(MM2ControlAction action)
+        {
+            switch (action)
+            {
+                case MM2ControlAction.Accelerate: return "ACCELERATE";
+                case MM2ControlAction.BrakeReverse: return "BRAKE / REVERSE";
+                case MM2ControlAction.SteerLeft: return "STEER LEFT";
+                case MM2ControlAction.SteerRight: return "STEER RIGHT";
+                case MM2ControlAction.Handbrake: return "HANDBRAKE";
+                case MM2ControlAction.ShiftUp: return "MANUAL SHIFT UP";
+                case MM2ControlAction.ShiftDown: return "MANUAL SHIFT DOWN";
+                case MM2ControlAction.HornSiren: return "HORN / SIREN";
+                case MM2ControlAction.Headlights: return "HEADLIGHTS";
+                case MM2ControlAction.CameraView: return "CAMERA VIEW";
+                case MM2ControlAction.RearViewMirror: return "REAR-VIEW MIRROR";
+                case MM2ControlAction.MinimapToggle: return "MINIMAP TOGGLE";
+                case MM2ControlAction.MinimapZoom: return "MINIMAP ZOOM";
+                case MM2ControlAction.MinimapMode: return "MINIMAP MODE";
+                case MM2ControlAction.PauseMenu: return "PAUSE / MENU";
+                default: return action.ToString().ToUpperInvariant();
+            }
+        }
+
+        public static string GetDefaultBinding(int deviceMode, MM2ControlAction action)
+        {
+            if (deviceMode == 1) // Controller
+            {
+                switch (action)
+                {
+                    case MM2ControlAction.Accelerate: return "rightTrigger";
+                    case MM2ControlAction.BrakeReverse: return "leftTrigger";
+                    case MM2ControlAction.SteerLeft: return "leftStick/left";
+                    case MM2ControlAction.SteerRight: return "leftStick/right";
+                    case MM2ControlAction.Handbrake: return "buttonSouth";
+                    case MM2ControlAction.ShiftUp: return "rightShoulder";
+                    case MM2ControlAction.ShiftDown: return "leftShoulder";
+                    case MM2ControlAction.HornSiren: return "buttonWest";
+                    case MM2ControlAction.Headlights: return "dpad/up";
+                    case MM2ControlAction.CameraView: return "buttonNorth";
+                    case MM2ControlAction.RearViewMirror: return "dpad/down";
+                    case MM2ControlAction.MinimapToggle: return "selectButton";
+                    case MM2ControlAction.MinimapZoom: return "rightStickButton";
+                    case MM2ControlAction.MinimapMode: return "";
+                    case MM2ControlAction.PauseMenu: return "startButton";
+                }
+            }
+            else if (deviceMode == 2) // Racing Wheel
+            {
+                switch (action)
+                {
+                    case MM2ControlAction.Accelerate: return "wheel:auto_gas";
+                    case MM2ControlAction.BrakeReverse: return "wheel:auto_brake";
+                    case MM2ControlAction.SteerLeft: return "wheel:auto_steer_left";
+                    case MM2ControlAction.SteerRight: return "wheel:auto_steer_right";
+                    case MM2ControlAction.Handbrake: return "wheel:auto_handbrake";
+                    case MM2ControlAction.ShiftUp: return "wheel:auto_shift_up";
+                    case MM2ControlAction.ShiftDown: return "wheel:auto_shift_down";
+                    case MM2ControlAction.HornSiren: return "wheel:auto_horn";
+                    case MM2ControlAction.Headlights: return "wheel:auto_headlights";
+                    case MM2ControlAction.CameraView: return "wheel:auto_camera";
+                    case MM2ControlAction.RearViewMirror: return "wheel:auto_mirror";
+                    case MM2ControlAction.MinimapToggle: return "wheel:auto_minimap";
+                    case MM2ControlAction.MinimapZoom: return "wheel:auto_zoom";
+                    case MM2ControlAction.MinimapMode: return "";
+                    case MM2ControlAction.PauseMenu: return "wheel:auto_pause";
+                }
+            }
+
+            // Default: Keyboard (0) — strict original Midtown Madness 2 manual defaults
+            switch (action)
+            {
+                case MM2ControlAction.Accelerate: return "UpArrow";
+                case MM2ControlAction.BrakeReverse: return "DownArrow";
+                case MM2ControlAction.SteerLeft: return "LeftArrow";
+                case MM2ControlAction.SteerRight: return "RightArrow";
+                case MM2ControlAction.Handbrake: return "Space";
+                case MM2ControlAction.ShiftUp: return "A";
+                case MM2ControlAction.ShiftDown: return "Z";
+                case MM2ControlAction.HornSiren: return "Enter";
+                case MM2ControlAction.Headlights: return "L";
+                case MM2ControlAction.CameraView: return "C";
+                case MM2ControlAction.RearViewMirror: return "Backspace";
+                case MM2ControlAction.MinimapToggle: return "Tab";
+                case MM2ControlAction.MinimapZoom: return "E";
+                case MM2ControlAction.MinimapMode: return "F";
+                case MM2ControlAction.PauseMenu: return "Escape";
+                default: return "";
+            }
+        }
+
+        private static Dictionary<MM2ControlAction, string> GetBindingsDict(int deviceMode)
+        {
+            EnsureBindingsInitialized();
+            if (deviceMode == 1) return _gpBindings;
+            if (deviceMode == 2) return _wheelBindings;
+            return _kbBindings;
+        }
+
+        private static void EnsureBindingsInitialized()
+        {
+            if (_bindingsInitialized) return;
+            _bindingsInitialized = true;
+            ResetBindingsToDefault(0);
+            ResetBindingsToDefault(1);
+            ResetBindingsToDefault(2);
+        }
+
+        public static string GetBinding(int deviceMode, MM2ControlAction action)
+        {
+            var dict = GetBindingsDict(deviceMode);
+            return dict.TryGetValue(action, out string val) ? (val ?? "") : GetDefaultBinding(deviceMode, action);
+        }
+
+        public static void SetBinding(int deviceMode, MM2ControlAction action, string token)
+        {
+            var dict = GetBindingsDict(deviceMode);
+            dict[action] = token ?? "";
+        }
+
+        public static void ResetBindingsToDefault(int deviceMode)
+        {
+            _bindingsInitialized = true;
+            var dict = (deviceMode == 1) ? _gpBindings : (deviceMode == 2 ? _wheelBindings : _kbBindings);
+            dict.Clear();
+            for (int i = 0; i < AllActions.Length; i++)
+            {
+                MM2ControlAction act = AllActions[i];
+                dict[act] = GetDefaultBinding(deviceMode, act);
+            }
+        }
+
+        public static void ImportBindings(int deviceMode, List<MM2BindingOverride> list)
+        {
+            ResetBindingsToDefault(deviceMode);
+            if (list == null || list.Count == 0) return;
+            var dict = GetBindingsDict(deviceMode);
+            for (int i = 0; i < list.Count; i++)
+            {
+                var item = list[i];
+                if (item == null || string.IsNullOrEmpty(item.Action)) continue;
+                if (Enum.TryParse(item.Action, true, out MM2ControlAction act))
+                {
+                    dict[act] = item.Binding ?? "";
+                }
+            }
+        }
+
+        public static List<MM2BindingOverride> ExportBindings(int deviceMode)
+        {
+            var dict = GetBindingsDict(deviceMode);
+            var list = new List<MM2BindingOverride>();
+            for (int i = 0; i < AllActions.Length; i++)
+            {
+                MM2ControlAction act = AllActions[i];
+                string cur = dict.TryGetValue(act, out string v) ? (v ?? "") : GetDefaultBinding(deviceMode, act);
+                string def = GetDefaultBinding(deviceMode, act);
+                if (!string.Equals(cur, def, StringComparison.Ordinal))
+                {
+                    list.Add(new MM2BindingOverride { Action = act.ToString(), Binding = cur });
+                }
+            }
+            return list;
+        }
+
+        public static string FormatBindingLabel(int deviceMode, string token)
+        {
+            if (string.IsNullOrEmpty(token)) return "Unbound";
+
+            if (token.StartsWith("wheel:auto_", StringComparison.Ordinal))
+            {
+                switch (token)
+                {
+                    case "wheel:auto_gas": return "Auto Gas Pedal";
+                    case "wheel:auto_brake": return "Auto Brake Pedal";
+                    case "wheel:auto_steer_left": return "Auto Wheel Left";
+                    case "wheel:auto_steer_right": return "Auto Wheel Right";
+                    case "wheel:auto_handbrake": return "Auto (A/B/R2)";
+                    case "wheel:auto_shift_up": return "Right Paddle (RB)";
+                    case "wheel:auto_shift_down": return "Left Paddle (LB)";
+                    case "wheel:auto_horn": return "Auto (X/L3)";
+                    case "wheel:auto_headlights": return "D-Pad Up";
+                    case "wheel:auto_camera": return "Auto (Y/Triangle)";
+                    case "wheel:auto_mirror": return "D-Pad Down";
+                    case "wheel:auto_minimap": return "Select / Share";
+                    case "wheel:auto_zoom": return "R3";
+                    case "wheel:auto_pause": return "Start / Options";
+                }
+            }
+
+            if (token.StartsWith("pedal:", StringComparison.Ordinal))
+            {
+                string[] parts = token.Split(':');
+                return parts.Length >= 2 ? $"Pedal ({parts[1].ToUpperInvariant()})" : "Custom Pedal";
+            }
+            if (token.StartsWith("axis:", StringComparison.Ordinal))
+            {
+                string[] parts = token.Split(':');
+                if (parts.Length >= 3)
+                {
+                    return $"Axis {parts[1].ToUpperInvariant()} ({parts[2]})";
+                }
+                return "Custom Axis";
+            }
+            if (token.StartsWith("btn:", StringComparison.Ordinal))
+            {
+                if (int.TryParse(token.Substring(4), out int bIdx))
+                {
+                    return $"Wheel Button {bIdx + 1}";
+                }
+            }
+            if (token.StartsWith("hat:", StringComparison.Ordinal))
+            {
+                return $"D-Pad {CultureInfo.InvariantCulture.TextInfo.ToTitleCase(token.Substring(4))}";
+            }
+
+            // Standard Gamepad tokens
+            switch (token)
+            {
+                case "rightTrigger": return "RT / R2";
+                case "leftTrigger": return "LT / L2";
+                case "leftStick/left": return "Left Stick Left";
+                case "leftStick/right": return "Left Stick Right";
+                case "leftStick/up": return "Left Stick Up";
+                case "leftStick/down": return "Left Stick Down";
+                case "rightStick/left": return "Right Stick Left";
+                case "rightStick/right": return "Right Stick Right";
+                case "rightStick/up": return "Right Stick Up";
+                case "rightStick/down": return "Right Stick Down";
+                case "buttonSouth": return "A / Cross";
+                case "buttonEast": return "B / Circle";
+                case "buttonWest": return "X / Square";
+                case "buttonNorth": return "Y / Triangle";
+                case "rightShoulder": return "RB / R1";
+                case "leftShoulder": return "LB / L1";
+                case "leftStickButton": return "L3 (Left Stick)";
+                case "rightStickButton": return "R3 (Right Stick)";
+                case "selectButton": return "Select / View";
+                case "startButton": return "Start / Menu";
+                case "dpad/up": return "D-Pad Up";
+                case "dpad/down": return "D-Pad Down";
+                case "dpad/left": return "D-Pad Left";
+                case "dpad/right": return "D-Pad Right";
+            }
+
+            // Keyboard key formatting
+            switch (token)
+            {
+                case "Space": return "Spacebar";
+                case "LeftShift": return "Left Shift";
+                case "RightShift": return "Right Shift";
+                case "LeftCtrl": return "Left Ctrl";
+                case "RightCtrl": return "Right Ctrl";
+                case "LeftAlt": return "Left Alt";
+                case "RightAlt": return "Right Alt";
+                case "UpArrow": return "Up Arrow";
+                case "DownArrow": return "Down Arrow";
+                case "LeftArrow": return "Left Arrow";
+                case "RightArrow": return "Right Arrow";
+                case "NumpadEnter": return "Numpad Enter";
+                default: return token;
+            }
+        }
+
+        private static bool IsTokenAssignedAnywhere(int deviceMode, string token)
+        {
+            if (string.IsNullOrEmpty(token)) return false;
+            var dict = GetBindingsDict(deviceMode);
+            foreach (var kv in dict)
+            {
+                if (string.Equals(kv.Value, token, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+
+        public static bool IsControllerMode => MM2GameSession.InputDevice == 1;
+        public static bool IsWheelMode => MM2GameSession.InputDevice == 2;
+        public static bool IsGamepadOrWheelMode => MM2GameSession.InputDevice == 1 || MM2GameSession.InputDevice == 2;
+
+        public static float GetWheelSteerGain()
+        {
+            switch (MM2GameSession.WheelSensitivity)
+            {
+                case 1: return 1.5f;
+                case 2: return 2.2f;
+                default: return 1.0f;
+            }
+        }
+
+        public static float GetSteeringSensitivityMultiplier()
+        {
+            float t = Mathf.Clamp01(MM2GameSession.SteeringSensitivity / 100f);
+            return t <= 0.5f
+                ? Mathf.Lerp(0.50f, 1.00f, t * 2f)
+                : Mathf.Lerp(1.00f, 1.75f, (t - 0.5f) * 2f);
+        }
+
+        public static float GetControllerStickDeadZone()
+        {
+            return Mathf.Lerp(0.02f, 0.35f, Mathf.Clamp01(MM2GameSession.ControllerDeadZone / 100f));
+        }
+
+        public static float GetWheelCenterDeadZone()
+        {
+            return Mathf.Lerp(0.005f, 0.12f, Mathf.Clamp01(MM2GameSession.ControllerDeadZone / 100f));
+        }
+
+        public static bool HasConnectedController
+        {
+            get
+            {
+#if ENABLE_INPUT_SYSTEM
+                return UnityEngine.InputSystem.Gamepad.current != null;
+#else
+                string[] joys = Input.GetJoystickNames();
+                if (joys != null)
+                {
+                    for (int i = 0; i < joys.Length; i++)
+                    {
+                        if (!string.IsNullOrEmpty(joys[i])) return true;
+                    }
+                }
+                return false;
+#endif
+            }
+        }
+
+        public static bool HasConnectedWheel
+        {
+            get
+            {
+#if ENABLE_INPUT_SYSTEM
+                return GetActiveWheelDevice() != null;
+#else
+                return HasConnectedController;
+#endif
+            }
+        }
+
+        public static string GetConnectedControllerName()
+        {
+#if ENABLE_INPUT_SYSTEM
+            var gp = UnityEngine.InputSystem.Gamepad.current;
+            if (gp == null) return null;
+            if (!string.IsNullOrEmpty(gp.displayName)) return gp.displayName;
+            return gp.name;
+#else
+            string[] joys = Input.GetJoystickNames();
+            if (joys != null)
+            {
+                for (int i = 0; i < joys.Length; i++)
+                {
+                    if (!string.IsNullOrEmpty(joys[i])) return joys[i];
+                }
+            }
+            return null;
+#endif
+        }
+
+        public static string GetConnectedWheelName()
+        {
+#if ENABLE_INPUT_SYSTEM
+            var dev = GetActiveWheelDevice();
+            if (dev == null) return null;
+            if (!string.IsNullOrEmpty(dev.displayName)) return dev.displayName;
+            return dev.name;
+#else
+            return GetConnectedControllerName();
+#endif
+        }
+
+        public static string GetConnectedWheelLayoutSummary()
+        {
+#if ENABLE_INPUT_SYSTEM
+            var dev = GetActiveWheelDevice();
+            if (dev == null) return null;
+            if (dev is UnityEngine.InputSystem.Gamepad) return "Gamepad/Trigger pedals";
+            if (_wheelGasAxis != null && _wheelBrakeAxis != null) return "Separate pedals";
+            if (_wheelCombinedPedalAxis != null) return "Combined pedals";
+            return "HID wheel";
+#else
+            return HasConnectedWheel ? "Joystick" : null;
+#endif
+        }
+
+        public static void RecalibrateWheel()
+        {
+#if ENABLE_INPUT_SYSTEM
+            _wheelDevice = null;
+            _wheelDeviceCountSnapshot = -1;
+            _wheelSteerAxis = null;
+            _wheelGasAxis = null;
+            _wheelBrakeAxis = null;
+            _wheelCombinedPedalAxis = null;
+            _wheelHat = null;
+            _wheelButtons = null;
+            _wheelAllAxes = null;
+            _wheelGasRest = 0f;
+            _wheelBrakeRest = 0f;
+            _wheelCombinedRest = 0f;
+            if (IsWheelMode)
+            {
+                GetActiveWheelDevice();
+            }
+#endif
+        }
+
+#if ENABLE_INPUT_SYSTEM
+        private static UnityEngine.InputSystem.InputDevice _wheelDevice;
+        private static int _wheelDeviceCountSnapshot = -1;
+        private static UnityEngine.InputSystem.Controls.AxisControl _wheelSteerAxis;
+        private static UnityEngine.InputSystem.Controls.AxisControl _wheelGasAxis;
+        private static UnityEngine.InputSystem.Controls.AxisControl _wheelBrakeAxis;
+        private static UnityEngine.InputSystem.Controls.AxisControl _wheelCombinedPedalAxis;
+        private static UnityEngine.InputSystem.Controls.DpadControl _wheelHat;
+        private static UnityEngine.InputSystem.Controls.ButtonControl[] _wheelButtons;
+        private static UnityEngine.InputSystem.Controls.AxisControl[] _wheelAllAxes;
+        private static float _wheelGasRest;
+        private static float _wheelBrakeRest;
+        private static float _wheelCombinedRest;
+
+        private static UnityEngine.InputSystem.Gamepad ActiveGamepad =>
+            IsControllerMode ? UnityEngine.InputSystem.Gamepad.current : null;
+
+        private static bool ShouldReadKeyboardForDriving
+        {
+            get
+            {
+                if (IsControllerMode) return UnityEngine.InputSystem.Gamepad.current == null;
+                if (IsWheelMode) return GetActiveWheelDevice() == null;
+                return true;
+            }
+        }
+
+        private static bool ShouldReadKeyboardForSecondary
+        {
+            get
+            {
+                // In Racing Wheel mode, allow secondary convenience keys (L, C, H, Tab, E, F, Backspace)
+                // alongside wheel buttons since many wheel rigs sit next to a keyboard.
+                if (IsWheelMode) return true;
+                if (IsControllerMode) return UnityEngine.InputSystem.Gamepad.current == null;
+                return true;
+            }
+        }
+
+        private static bool DeviceLooksLikeWheel(UnityEngine.InputSystem.InputDevice dev)
+        {
+            if (dev == null) return false;
+            string combined = $"{dev.displayName} {dev.name} {dev.description.product} {dev.description.manufacturer}";
+            if (string.IsNullOrEmpty(combined)) return false;
+
+            return combined.IndexOf("wheel", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   combined.IndexOf("driving", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   combined.IndexOf("steering", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   combined.IndexOf("pedal", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   combined.IndexOf("g25", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   combined.IndexOf("g27", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   combined.IndexOf("g29", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   combined.IndexOf("g920", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   combined.IndexOf("g923", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   combined.IndexOf("thrustmaster", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   combined.IndexOf("t150", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   combined.IndexOf("t248", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   combined.IndexOf("t300", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   combined.IndexOf("t500", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   combined.IndexOf("tmx", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   combined.IndexOf("fanatec", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   combined.IndexOf("clubsport", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   combined.IndexOf("csl dd", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   combined.IndexOf("moza", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   combined.IndexOf("simagic", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   combined.IndexOf("simucube", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   combined.IndexOf("pxn", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   combined.IndexOf("hori", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static bool IsNonDrivingDevice(UnityEngine.InputSystem.InputDevice dev)
+        {
+            return dev == null ||
+                   dev is UnityEngine.InputSystem.Keyboard ||
+                   dev is UnityEngine.InputSystem.Pointer ||
+                   dev is UnityEngine.InputSystem.Sensor;
+        }
+
+        private static UnityEngine.InputSystem.InputDevice GetActiveWheelDevice()
+        {
+            var devices = UnityEngine.InputSystem.InputSystem.devices;
+            int count = devices.Count;
+            if (_wheelDevice != null && _wheelDevice.added && _wheelDeviceCountSnapshot == count)
+            {
+                return _wheelDevice;
+            }
+
+            _wheelDeviceCountSnapshot = count;
+            UnityEngine.InputSystem.InputDevice bestNamedHid = null;
+            UnityEngine.InputSystem.InputDevice bestNamedGamepad = null;
+            UnityEngine.InputSystem.InputDevice bestJoystick = null;
+            UnityEngine.InputSystem.InputDevice bestGamepad = null;
+
+            for (int i = 0; i < count; i++)
+            {
+                var dev = devices[i];
+                if (IsNonDrivingDevice(dev) || !dev.added) continue;
+
+                bool namedWheel = DeviceLooksLikeWheel(dev);
+                bool isGamepad = dev is UnityEngine.InputSystem.Gamepad;
+                bool isJoystick = dev is UnityEngine.InputSystem.Joystick;
+
+                if (namedWheel && !isGamepad)
+                {
+                    bestNamedHid = dev;
+                    break;
+                }
+                if (namedWheel && isGamepad && bestNamedGamepad == null)
+                {
+                    bestNamedGamepad = dev;
+                }
+                if (isJoystick && bestJoystick == null)
+                {
+                    bestJoystick = dev;
+                }
+                if (isGamepad && bestGamepad == null)
+                {
+                    bestGamepad = dev;
+                }
+            }
+
+            UnityEngine.InputSystem.InputDevice chosen =
+                bestNamedHid ?? bestNamedGamepad ?? bestJoystick ?? bestGamepad;
+
+            if (chosen != _wheelDevice)
+            {
+                _wheelDevice = chosen;
+                CacheWheelControls(chosen);
+            }
+
+            return _wheelDevice;
+        }
+
+        private static void CacheWheelControls(UnityEngine.InputSystem.InputDevice dev)
+        {
+            _wheelSteerAxis = null;
+            _wheelGasAxis = null;
+            _wheelBrakeAxis = null;
+            _wheelCombinedPedalAxis = null;
+            _wheelHat = null;
+            _wheelButtons = null;
+            _wheelAllAxes = null;
+            _wheelGasRest = 0f;
+            _wheelBrakeRest = 0f;
+            _wheelCombinedRest = 0f;
+
+            if (dev == null || dev is UnityEngine.InputSystem.Gamepad) return;
+
+            var axes = new List<UnityEngine.InputSystem.Controls.AxisControl>();
+            var buttons = new List<UnityEngine.InputSystem.Controls.ButtonControl>();
+
+            var allControls = dev.allControls;
+            for (int i = 0; i < allControls.Count; i++)
+            {
+                var ctrl = allControls[i];
+                if (ctrl == null) continue;
+
+                if (ctrl is UnityEngine.InputSystem.Controls.DpadControl dpad)
+                {
+                    if (_wheelHat == null) _wheelHat = dpad;
+                    continue;
+                }
+
+                if (ctrl is UnityEngine.InputSystem.Controls.ButtonControl btn)
+                {
+                    // Skip hat/dpad sub-buttons and stick press synthetic direction buttons
+                    if (btn.parent is UnityEngine.InputSystem.Controls.DpadControl) continue;
+                    if (btn.parent is UnityEngine.InputSystem.Controls.StickControl) continue;
+                    buttons.Add(btn);
+                    continue;
+                }
+
+                if (ctrl is UnityEngine.InputSystem.Controls.AxisControl axis)
+                {
+                    if (axis.parent is UnityEngine.InputSystem.Controls.DpadControl) continue;
+                    axes.Add(axis);
+                }
+            }
+
+            _wheelButtons = buttons.ToArray();
+            _wheelAllAxes = axes.ToArray();
+
+            // 1. Resolve steering axis (stick.x or raw "x")
+            if (dev is UnityEngine.InputSystem.Joystick joy && joy.stick != null)
+            {
+                _wheelSteerAxis = joy.stick.x;
+            }
+            if (_wheelSteerAxis == null)
+            {
+                _wheelSteerAxis = FindAxisByName(axes, null, "x");
+            }
+            if (_wheelSteerAxis == null && axes.Count > 0)
+            {
+                _wheelSteerAxis = axes[0];
+            }
+
+            // 2. Collect candidate pedal axes (non-steering)
+            var pedalCandidates = new List<UnityEngine.InputSystem.Controls.AxisControl>();
+            for (int i = 0; i < axes.Count; i++)
+            {
+                if (axes[i] != _wheelSteerAxis)
+                {
+                    pedalCandidates.Add(axes[i]);
+                }
+            }
+
+            if (pedalCandidates.Count == 0) return;
+
+            string devInfo = $"{dev.displayName} {dev.name} {dev.description.product} {dev.description.manufacturer}";
+            bool isThrustmaster =
+                devInfo.IndexOf("thrustmaster", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                devInfo.IndexOf("t150", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                devInfo.IndexOf("t248", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                devInfo.IndexOf("t300", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                devInfo.IndexOf("t500", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            if (pedalCandidates.Count == 1)
+            {
+                float rest = pedalCandidates[0].ReadValue();
+                if (Mathf.Abs(rest) < 0.25f)
+                {
+                    _wheelCombinedPedalAxis = pedalCandidates[0];
+                    _wheelCombinedRest = rest;
+                }
+                else
+                {
+                    _wheelGasAxis = pedalCandidates[0];
+                    _wheelGasRest = rest;
+                }
+                return;
+            }
+
+            // Separate pedals: prefer standard vendor axis layouts (Logitech G29/G27/DFGT: z=gas, rz/twist=brake;
+            // Thrustmaster T150/T300/T248: rz/twist/z=gas, y/ry=brake)
+            if (isThrustmaster)
+            {
+                _wheelGasAxis = FindAxisByName(pedalCandidates, null, "rz", "twist", "z", "throttle", "slider");
+                _wheelBrakeAxis = FindAxisByName(pedalCandidates, _wheelGasAxis, "y", "ry", "z", "rz", "slider");
+            }
+            else
+            {
+                _wheelGasAxis = FindAxisByName(pedalCandidates, null, "z", "throttle", "rz", "slider", "y");
+                _wheelBrakeAxis = FindAxisByName(pedalCandidates, _wheelGasAxis, "rz", "twist", "ry", "y", "slider", "rx");
+            }
+
+            if (_wheelGasAxis == null) _wheelGasAxis = pedalCandidates[0];
+            if (_wheelBrakeAxis == null)
+            {
+                for (int i = 0; i < pedalCandidates.Count; i++)
+                {
+                    if (pedalCandidates[i] != _wheelGasAxis)
+                    {
+                        _wheelBrakeAxis = pedalCandidates[i];
+                        break;
+                    }
+                }
+            }
+
+            if (_wheelGasAxis != null) _wheelGasRest = _wheelGasAxis.ReadValue();
+            if (_wheelBrakeAxis != null) _wheelBrakeRest = _wheelBrakeAxis.ReadValue();
+        }
+
+        private static UnityEngine.InputSystem.Controls.AxisControl FindAxisByName(
+            List<UnityEngine.InputSystem.Controls.AxisControl> axes,
+            UnityEngine.InputSystem.Controls.AxisControl exclude,
+            params string[] names)
+        {
+            for (int n = 0; n < names.Length; n++)
+            {
+                string target = names[n];
+                for (int i = 0; i < axes.Count; i++)
+                {
+                    var ax = axes[i];
+                    if (ax == null || ax == exclude) continue;
+                    if (string.Equals(ax.name, target, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(ax.shortDisplayName, target, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return ax;
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static float NormalizeWheelPedal(float rawVal, float restVal)
+        {
+            float pressed;
+            if (restVal > 0.65f)
+            {
+                // Inverted full-range pedal (e.g. Logitech G29/G27/T300: +1 released -> -1 floored)
+                pressed = Mathf.Clamp01((restVal - rawVal) / Mathf.Max(0.5f, restVal + 1.0f));
+            }
+            else if (restVal < -0.65f)
+            {
+                // Full-range pedal (-1 released -> +1 floored)
+                pressed = Mathf.Clamp01((rawVal - restVal) / Mathf.Max(0.5f, 1.0f - restVal));
+            }
+            else
+            {
+                // Half-range 0..1 (or 0..-1) pedal
+                pressed = Mathf.Clamp01(Mathf.Abs(rawVal - restVal));
+            }
+            return pressed < 0.04f ? 0f : Mathf.Clamp01((pressed - 0.04f) / 0.96f);
+        }
+
+        private static bool IsWheelButtonPressed(int index)
+        {
+            return _wheelButtons != null && index >= 0 && index < _wheelButtons.Length && _wheelButtons[index].isPressed;
+        }
+
+        private static bool WasWheelButtonPressedThisFrame(int index)
+        {
+            return _wheelButtons != null && index >= 0 && index < _wheelButtons.Length && _wheelButtons[index].wasPressedThisFrame;
+        }
+
+        internal static bool WasWheelMenuNavPressedThisFrame(out bool submit, out bool cancel)
+        {
+            submit = false;
+            cancel = false;
+            if (!IsWheelMode) return false;
+            var dev = GetActiveWheelDevice();
+            if (dev == null) return false;
+
+            if (dev is UnityEngine.InputSystem.Gamepad gp)
+            {
+                submit = gp.buttonSouth.wasPressedThisFrame;
+                cancel = gp.buttonEast.wasPressedThisFrame;
+                return gp.dpad.up.wasPressedThisFrame ||
+                       gp.dpad.down.wasPressedThisFrame ||
+                       gp.dpad.left.wasPressedThisFrame ||
+                       gp.dpad.right.wasPressedThisFrame ||
+                       submit || cancel;
+            }
+
+            submit = WasWheelButtonPressedThisFrame(0);
+            cancel = WasWheelButtonPressedThisFrame(2);
+            bool hatMoved = _wheelHat != null &&
+                            (_wheelHat.up.wasPressedThisFrame ||
+                             _wheelHat.down.wasPressedThisFrame ||
+                             _wheelHat.left.wasPressedThisFrame ||
+                             _wheelHat.right.wasPressedThisFrame);
+            return hatMoved || submit || cancel;
+        }
+        private static UnityEngine.InputSystem.Controls.KeyControl TryGetKeyControl(UnityEngine.InputSystem.Keyboard kb, string token)
+        {
+            if (kb == null || string.IsNullOrEmpty(token)) return null;
+            if (Enum.TryParse(token, true, out UnityEngine.InputSystem.Key key) && key != UnityEngine.InputSystem.Key.None)
+            {
+                return kb[key];
+            }
+            return null;
+        }
+
+        private static bool IsKeyboardActionPressed(UnityEngine.InputSystem.Keyboard kb, MM2ControlAction action)
+        {
+            if (kb == null) return false;
+            string tok = GetBinding(0, action);
+            var primary = TryGetKeyControl(kb, tok);
+            if (primary != null && primary.isPressed) return true;
+
+            if (action == MM2ControlAction.HornSiren &&
+                string.Equals(tok, GetDefaultBinding(0, action), StringComparison.Ordinal) &&
+                !IsTokenAssignedAnywhere(0, "NumpadEnter") &&
+                kb.numpadEnterKey.isPressed)
+            {
+                return true;
+            }
+            return false;
+        }
+
+        private static bool WasKeyboardActionPressedThisFrame(UnityEngine.InputSystem.Keyboard kb, MM2ControlAction action)
+        {
+            if (kb == null) return false;
+            string tok = GetBinding(0, action);
+            var primary = TryGetKeyControl(kb, tok);
+            if (primary != null && primary.wasPressedThisFrame) return true;
+
+            if (action == MM2ControlAction.HornSiren &&
+                string.Equals(tok, GetDefaultBinding(0, action), StringComparison.Ordinal) &&
+                !IsTokenAssignedAnywhere(0, "NumpadEnter") &&
+                kb.numpadEnterKey.wasPressedThisFrame)
+            {
+                return true;
+            }
+            return false;
+        }
+
+        private static UnityEngine.InputSystem.Controls.ButtonControl TryGetGamepadButton(UnityEngine.InputSystem.Gamepad gp, string token)
+        {
+            if (gp == null || string.IsNullOrEmpty(token)) return null;
+            switch (token)
+            {
+                case "buttonSouth": return gp.buttonSouth;
+                case "buttonEast": return gp.buttonEast;
+                case "buttonWest": return gp.buttonWest;
+                case "buttonNorth": return gp.buttonNorth;
+                case "rightShoulder": return gp.rightShoulder;
+                case "leftShoulder": return gp.leftShoulder;
+                case "leftStickButton": return gp.leftStickButton;
+                case "rightStickButton": return gp.rightStickButton;
+                case "selectButton": return gp.selectButton;
+                case "startButton": return gp.startButton;
+                case "dpad/up": return gp.dpad.up;
+                case "dpad/down": return gp.dpad.down;
+                case "dpad/left": return gp.dpad.left;
+                case "dpad/right": return gp.dpad.right;
+                case "rightTrigger": return gp.rightTrigger;
+                case "leftTrigger": return gp.leftTrigger;
+                case "leftStick/left": return gp.leftStick.left;
+                case "leftStick/right": return gp.leftStick.right;
+                case "leftStick/up": return gp.leftStick.up;
+                case "leftStick/down": return gp.leftStick.down;
+                case "rightStick/left": return gp.rightStick.left;
+                case "rightStick/right": return gp.rightStick.right;
+                case "rightStick/up": return gp.rightStick.up;
+                case "rightStick/down": return gp.rightStick.down;
+                default: return null;
+            }
+        }
+
+        private static bool IsGamepadStickToken(string token)
+        {
+            return !string.IsNullOrEmpty(token) &&
+                   (token.StartsWith("leftStick/", StringComparison.Ordinal) ||
+                    token.StartsWith("rightStick/", StringComparison.Ordinal));
+        }
+
+        private static float ReadGamepadTokenAnalog(UnityEngine.InputSystem.Gamepad gp, string token, float stickDeadzone, float triggerDeadzone = 0.05f)
+        {
+            if (gp == null || string.IsNullOrEmpty(token)) return 0f;
+            switch (token)
+            {
+                case "rightTrigger":
+                {
+                    float v = gp.rightTrigger.ReadValue();
+                    return v < triggerDeadzone ? 0f : Mathf.Clamp01(v);
+                }
+                case "leftTrigger":
+                {
+                    float v = gp.leftTrigger.ReadValue();
+                    return v < triggerDeadzone ? 0f : Mathf.Clamp01(v);
+                }
+                case "leftStick/left":
+                {
+                    float v = -gp.leftStick.x.ReadValue();
+                    return v > stickDeadzone ? Mathf.Clamp01((v - stickDeadzone) / Mathf.Max(0.05f, 1f - stickDeadzone)) : 0f;
+                }
+                case "leftStick/right":
+                {
+                    float v = gp.leftStick.x.ReadValue();
+                    return v > stickDeadzone ? Mathf.Clamp01((v - stickDeadzone) / Mathf.Max(0.05f, 1f - stickDeadzone)) : 0f;
+                }
+                case "leftStick/up":
+                {
+                    float v = gp.leftStick.y.ReadValue();
+                    return v > stickDeadzone ? Mathf.Clamp01((v - stickDeadzone) / Mathf.Max(0.05f, 1f - stickDeadzone)) : 0f;
+                }
+                case "leftStick/down":
+                {
+                    float v = -gp.leftStick.y.ReadValue();
+                    return v > stickDeadzone ? Mathf.Clamp01((v - stickDeadzone) / Mathf.Max(0.05f, 1f - stickDeadzone)) : 0f;
+                }
+                case "rightStick/left":
+                {
+                    float v = -gp.rightStick.x.ReadValue();
+                    return v > stickDeadzone ? Mathf.Clamp01((v - stickDeadzone) / Mathf.Max(0.05f, 1f - stickDeadzone)) : 0f;
+                }
+                case "rightStick/right":
+                {
+                    float v = gp.rightStick.x.ReadValue();
+                    return v > stickDeadzone ? Mathf.Clamp01((v - stickDeadzone) / Mathf.Max(0.05f, 1f - stickDeadzone)) : 0f;
+                }
+                case "rightStick/up":
+                {
+                    float v = gp.rightStick.y.ReadValue();
+                    return v > stickDeadzone ? Mathf.Clamp01((v - stickDeadzone) / Mathf.Max(0.05f, 1f - stickDeadzone)) : 0f;
+                }
+                case "rightStick/down":
+                {
+                    float v = -gp.rightStick.y.ReadValue();
+                    return v > stickDeadzone ? Mathf.Clamp01((v - stickDeadzone) / Mathf.Max(0.05f, 1f - stickDeadzone)) : 0f;
+                }
+                default:
+                {
+                    var btn = TryGetGamepadButton(gp, token);
+                    return (btn != null && btn.isPressed) ? 1f : 0f;
+                }
+            }
+        }
+
+        private static bool IsGamepadActionPressed(UnityEngine.InputSystem.Gamepad gp, MM2ControlAction action, int deviceMode = 1)
+        {
+            if (gp == null) return false;
+            string tok = GetBinding(deviceMode, action);
+            var btn = TryGetGamepadButton(gp, tok);
+            if (btn != null && btn.isPressed) return true;
+
+            if (deviceMode == 1 && string.Equals(tok, GetDefaultBinding(1, action), StringComparison.Ordinal))
+            {
+                if (action == MM2ControlAction.Handbrake && !IsTokenAssignedAnywhere(1, "buttonEast") && gp.buttonEast.isPressed) return true;
+                if (action == MM2ControlAction.HornSiren && !IsTokenAssignedAnywhere(1, "leftStickButton") && gp.leftStickButton.isPressed) return true;
+            }
+            return false;
+        }
+
+        private static bool WasGamepadActionPressedThisFrame(UnityEngine.InputSystem.Gamepad gp, MM2ControlAction action, int deviceMode = 1)
+        {
+            if (gp == null) return false;
+            string tok = GetBinding(deviceMode, action);
+            var btn = TryGetGamepadButton(gp, tok);
+            if (btn != null && btn.wasPressedThisFrame) return true;
+
+            if (deviceMode == 1 && string.Equals(tok, GetDefaultBinding(1, action), StringComparison.Ordinal))
+            {
+                if (action == MM2ControlAction.Handbrake && !IsTokenAssignedAnywhere(1, "buttonEast") && gp.buttonEast.wasPressedThisFrame) return true;
+                if (action == MM2ControlAction.HornSiren && !IsTokenAssignedAnywhere(1, "leftStickButton") && gp.leftStickButton.wasPressedThisFrame) return true;
+            }
+            return false;
+        }
+
+        private static UnityEngine.InputSystem.Controls.AxisControl FindCachedWheelAxis(string axisName)
+        {
+            if (_wheelAllAxes == null || string.IsNullOrEmpty(axisName)) return null;
+            for (int i = 0; i < _wheelAllAxes.Length; i++)
+            {
+                var ax = _wheelAllAxes[i];
+                if (ax != null && string.Equals(ax.name, axisName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return ax;
+                }
+            }
+            return null;
+        }
+
+        private static float ReadCustomWheelAxisToken(string token, float deadzone)
+        {
+            if (string.IsNullOrEmpty(token)) return 0f;
+            if (token.StartsWith("pedal:", StringComparison.Ordinal))
+            {
+                string[] parts = token.Split(':');
+                if (parts.Length >= 4 &&
+                    float.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float rest) &&
+                    int.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out int sign))
+                {
+                    var ax = FindCachedWheelAxis(parts[1]);
+                    if (ax == null) return 0f;
+                    float raw = ax.ReadValue();
+                    float pressed = sign < 0
+                        ? Mathf.Clamp01((rest - raw) / Mathf.Max(0.45f, rest + 1.0f))
+                        : Mathf.Clamp01((raw - rest) / Mathf.Max(0.45f, 1.0f - rest));
+                    return pressed < 0.04f ? 0f : Mathf.Clamp01((pressed - 0.04f) / 0.96f);
+                }
+            }
+            else if (token.StartsWith("axis:", StringComparison.Ordinal))
+            {
+                string[] parts = token.Split(':');
+                if (parts.Length >= 3)
+                {
+                    var ax = FindCachedWheelAxis(parts[1]);
+                    if (ax == null) return 0f;
+                    float raw = ax.ReadValue();
+                    float dirVal = parts[2] == "-" ? -raw : raw;
+                    return dirVal > deadzone ? Mathf.Clamp01((dirVal - deadzone) / Mathf.Max(0.05f, 1f - deadzone)) : 0f;
+                }
+            }
+            else if (token.StartsWith("btn:", StringComparison.Ordinal))
+            {
+                if (int.TryParse(token.Substring(4), out int idx))
+                {
+                    return IsWheelButtonPressed(idx) ? 1f : 0f;
+                }
+            }
+            else if (token.StartsWith("hat:", StringComparison.Ordinal) && _wheelHat != null)
+            {
+                switch (token.Substring(4))
+                {
+                    case "up": return _wheelHat.up.isPressed ? 1f : 0f;
+                    case "down": return _wheelHat.down.isPressed ? 1f : 0f;
+                    case "left": return _wheelHat.left.isPressed ? 1f : 0f;
+                    case "right": return _wheelHat.right.isPressed ? 1f : 0f;
+                }
+            }
+            return 0f;
+        }
+
+        private static bool IsWheelActionPressed(UnityEngine.InputSystem.InputDevice wheelDev, MM2ControlAction action)
+        {
+            if (wheelDev == null) return false;
+            string tok = GetBinding(2, action);
+            if (string.IsNullOrEmpty(tok)) return false;
+
+            if (tok.StartsWith("wheel:auto_", StringComparison.Ordinal))
+            {
+                if (wheelDev is UnityEngine.InputSystem.Gamepad wgp)
+                {
+                    switch (action)
+                    {
+                        case MM2ControlAction.Handbrake: return wgp.buttonSouth.isPressed || wgp.buttonEast.isPressed;
+                        case MM2ControlAction.ShiftUp: return wgp.rightShoulder.isPressed;
+                        case MM2ControlAction.ShiftDown: return wgp.leftShoulder.isPressed;
+                        case MM2ControlAction.HornSiren: return wgp.buttonWest.isPressed || wgp.leftStickButton.isPressed;
+                        case MM2ControlAction.Headlights: return wgp.dpad.up.isPressed;
+                        case MM2ControlAction.CameraView: return wgp.buttonNorth.isPressed;
+                        case MM2ControlAction.RearViewMirror: return wgp.dpad.down.isPressed;
+                        case MM2ControlAction.MinimapToggle: return wgp.selectButton.isPressed;
+                        case MM2ControlAction.MinimapZoom: return wgp.rightStickButton.isPressed;
+                        case MM2ControlAction.PauseMenu: return wgp.startButton.isPressed;
+                    }
+                    return false;
+                }
+
+                switch (action)
+                {
+                    case MM2ControlAction.Handbrake: return IsWheelButtonPressed(0) || IsWheelButtonPressed(2) || IsWheelButtonPressed(6);
+                    case MM2ControlAction.ShiftUp: return IsWheelButtonPressed(4);
+                    case MM2ControlAction.ShiftDown: return IsWheelButtonPressed(5);
+                    case MM2ControlAction.HornSiren: return IsWheelButtonPressed(1) || IsWheelButtonPressed(11);
+                    case MM2ControlAction.Headlights: return (_wheelHat != null && _wheelHat.up.isPressed) || IsWheelButtonPressed(7);
+                    case MM2ControlAction.CameraView: return IsWheelButtonPressed(3);
+                    case MM2ControlAction.RearViewMirror: return _wheelHat != null && _wheelHat.down.isPressed;
+                    case MM2ControlAction.MinimapToggle: return IsWheelButtonPressed(8);
+                    case MM2ControlAction.MinimapZoom: return IsWheelButtonPressed(10);
+                    case MM2ControlAction.PauseMenu: return IsWheelButtonPressed(9);
+                }
+                return false;
+            }
+
+            if (wheelDev is UnityEngine.InputSystem.Gamepad gp)
+            {
+                var btn = TryGetGamepadButton(gp, tok);
+                if (btn != null) return btn.isPressed;
+            }
+
+            return ReadCustomWheelAxisToken(tok, 0.45f) > 0.5f;
+        }
+
+        private static readonly Dictionary<MM2ControlAction, bool> _wheelAxisPrevDigital = new Dictionary<MM2ControlAction, bool>();
+
+        private static bool WasWheelActionPressedThisFrame(UnityEngine.InputSystem.InputDevice wheelDev, MM2ControlAction action)
+        {
+            if (wheelDev == null) return false;
+            string tok = GetBinding(2, action);
+            if (string.IsNullOrEmpty(tok)) return false;
+
+            if (tok.StartsWith("wheel:auto_", StringComparison.Ordinal))
+            {
+                if (wheelDev is UnityEngine.InputSystem.Gamepad wgp)
+                {
+                    switch (action)
+                    {
+                        case MM2ControlAction.Handbrake: return wgp.buttonSouth.wasPressedThisFrame || wgp.buttonEast.wasPressedThisFrame;
+                        case MM2ControlAction.ShiftUp: return wgp.rightShoulder.wasPressedThisFrame;
+                        case MM2ControlAction.ShiftDown: return wgp.leftShoulder.wasPressedThisFrame;
+                        case MM2ControlAction.HornSiren: return wgp.buttonWest.wasPressedThisFrame || wgp.leftStickButton.wasPressedThisFrame;
+                        case MM2ControlAction.Headlights: return wgp.dpad.up.wasPressedThisFrame;
+                        case MM2ControlAction.CameraView: return wgp.buttonNorth.wasPressedThisFrame;
+                        case MM2ControlAction.RearViewMirror: return wgp.dpad.down.wasPressedThisFrame;
+                        case MM2ControlAction.MinimapToggle: return wgp.selectButton.wasPressedThisFrame;
+                        case MM2ControlAction.MinimapZoom: return wgp.rightStickButton.wasPressedThisFrame;
+                        case MM2ControlAction.PauseMenu: return wgp.startButton.wasPressedThisFrame;
+                    }
+                    return false;
+                }
+
+                switch (action)
+                {
+                    case MM2ControlAction.Handbrake: return WasWheelButtonPressedThisFrame(0) || WasWheelButtonPressedThisFrame(2) || WasWheelButtonPressedThisFrame(6);
+                    case MM2ControlAction.ShiftUp: return WasWheelButtonPressedThisFrame(4);
+                    case MM2ControlAction.ShiftDown: return WasWheelButtonPressedThisFrame(5);
+                    case MM2ControlAction.HornSiren: return WasWheelButtonPressedThisFrame(1) || WasWheelButtonPressedThisFrame(11);
+                    case MM2ControlAction.Headlights: return (_wheelHat != null && _wheelHat.up.wasPressedThisFrame) || WasWheelButtonPressedThisFrame(7);
+                    case MM2ControlAction.CameraView: return WasWheelButtonPressedThisFrame(3);
+                    case MM2ControlAction.RearViewMirror: return _wheelHat != null && _wheelHat.down.wasPressedThisFrame;
+                    case MM2ControlAction.MinimapToggle: return WasWheelButtonPressedThisFrame(8);
+                    case MM2ControlAction.MinimapZoom: return WasWheelButtonPressedThisFrame(10);
+                    case MM2ControlAction.PauseMenu: return WasWheelButtonPressedThisFrame(9);
+                }
+                return false;
+            }
+
+            if (wheelDev is UnityEngine.InputSystem.Gamepad gp)
+            {
+                var btn = TryGetGamepadButton(gp, tok);
+                if (btn != null) return btn.wasPressedThisFrame;
+            }
+
+            if (tok.StartsWith("btn:", StringComparison.Ordinal))
+            {
+                return int.TryParse(tok.Substring(4), out int idx) && WasWheelButtonPressedThisFrame(idx);
+            }
+            if (tok.StartsWith("hat:", StringComparison.Ordinal) && _wheelHat != null)
+            {
+                switch (tok.Substring(4))
+                {
+                    case "up": return _wheelHat.up.wasPressedThisFrame;
+                    case "down": return _wheelHat.down.wasPressedThisFrame;
+                    case "left": return _wheelHat.left.wasPressedThisFrame;
+                    case "right": return _wheelHat.right.wasPressedThisFrame;
+                }
+            }
+
+            bool curDown = ReadCustomWheelAxisToken(tok, 0.45f) > 0.55f;
+            bool prevDown = _wheelAxisPrevDigital.TryGetValue(action, out bool p) && p;
+            _wheelAxisPrevDigital[action] = curDown;
+            return curDown && !prevDown;
+        }
+
+        public static Dictionary<string, float> CaptureRebindBaselines(int deviceMode)
+        {
+            var baselines = new Dictionary<string, float>(StringComparer.Ordinal);
+            if (deviceMode == 1)
+            {
+                var gp = UnityEngine.InputSystem.Gamepad.current;
+                if (gp != null)
+                {
+                    baselines["gp:rt"] = gp.rightTrigger.ReadValue();
+                    baselines["gp:lt"] = gp.leftTrigger.ReadValue();
+                    baselines["gp:lx"] = gp.leftStick.x.ReadValue();
+                    baselines["gp:ly"] = gp.leftStick.y.ReadValue();
+                    baselines["gp:rx"] = gp.rightStick.x.ReadValue();
+                    baselines["gp:ry"] = gp.rightStick.y.ReadValue();
+                }
+            }
+            else if (deviceMode == 2)
+            {
+                var dev = GetActiveWheelDevice();
+                if (dev is UnityEngine.InputSystem.Gamepad wgp)
+                {
+                    baselines["gp:rt"] = wgp.rightTrigger.ReadValue();
+                    baselines["gp:lt"] = wgp.leftTrigger.ReadValue();
+                    baselines["gp:lx"] = wgp.leftStick.x.ReadValue();
+                    baselines["gp:ly"] = wgp.leftStick.y.ReadValue();
+                    baselines["gp:rx"] = wgp.rightStick.x.ReadValue();
+                    baselines["gp:ry"] = wgp.rightStick.y.ReadValue();
+                }
+                else if (dev != null && _wheelAllAxes != null)
+                {
+                    for (int i = 0; i < _wheelAllAxes.Length; i++)
+                    {
+                        var ax = _wheelAllAxes[i];
+                        if (ax != null && !string.IsNullOrEmpty(ax.name))
+                        {
+                            baselines["ax:" + ax.name] = ax.ReadValue();
+                        }
+                    }
+                }
+            }
+            return baselines;
+        }
+
+        private static bool TryCaptureGamepadRebind(
+            UnityEngine.InputSystem.Gamepad gp,
+            Dictionary<string, float> baselines,
+            out string capturedToken)
+        {
+            capturedToken = null;
+            if (gp == null) return false;
+
+            if (gp.buttonSouth.wasPressedThisFrame) { capturedToken = "buttonSouth"; return true; }
+            if (gp.buttonEast.wasPressedThisFrame) { capturedToken = "buttonEast"; return true; }
+            if (gp.buttonWest.wasPressedThisFrame) { capturedToken = "buttonWest"; return true; }
+            if (gp.buttonNorth.wasPressedThisFrame) { capturedToken = "buttonNorth"; return true; }
+            if (gp.rightShoulder.wasPressedThisFrame) { capturedToken = "rightShoulder"; return true; }
+            if (gp.leftShoulder.wasPressedThisFrame) { capturedToken = "leftShoulder"; return true; }
+            if (gp.leftStickButton.wasPressedThisFrame) { capturedToken = "leftStickButton"; return true; }
+            if (gp.rightStickButton.wasPressedThisFrame) { capturedToken = "rightStickButton"; return true; }
+            if (gp.selectButton.wasPressedThisFrame) { capturedToken = "selectButton"; return true; }
+            if (gp.startButton.wasPressedThisFrame) { capturedToken = "startButton"; return true; }
+            if (gp.dpad.up.wasPressedThisFrame) { capturedToken = "dpad/up"; return true; }
+            if (gp.dpad.down.wasPressedThisFrame) { capturedToken = "dpad/down"; return true; }
+            if (gp.dpad.left.wasPressedThisFrame) { capturedToken = "dpad/left"; return true; }
+            if (gp.dpad.right.wasPressedThisFrame) { capturedToken = "dpad/right"; return true; }
+
+            float GetBase(string k) => (baselines != null && baselines.TryGetValue(k, out float v)) ? v : 0f;
+
+            float rt = gp.rightTrigger.ReadValue();
+            if (rt > 0.55f && rt - GetBase("gp:rt") > 0.35f) { capturedToken = "rightTrigger"; return true; }
+
+            float lt = gp.leftTrigger.ReadValue();
+            if (lt > 0.55f && lt - GetBase("gp:lt") > 0.35f) { capturedToken = "leftTrigger"; return true; }
+
+            float lx = gp.leftStick.x.ReadValue();
+            if (Mathf.Abs(lx) > 0.60f && Mathf.Abs(lx - GetBase("gp:lx")) > 0.35f)
+            {
+                capturedToken = lx < 0f ? "leftStick/left" : "leftStick/right";
+                return true;
+            }
+            float ly = gp.leftStick.y.ReadValue();
+            if (Mathf.Abs(ly) > 0.60f && Mathf.Abs(ly - GetBase("gp:ly")) > 0.35f)
+            {
+                capturedToken = ly > 0f ? "leftStick/up" : "leftStick/down";
+                return true;
+            }
+            float rx = gp.rightStick.x.ReadValue();
+            if (Mathf.Abs(rx) > 0.60f && Mathf.Abs(rx - GetBase("gp:rx")) > 0.35f)
+            {
+                capturedToken = rx < 0f ? "rightStick/left" : "rightStick/right";
+                return true;
+            }
+            float ry = gp.rightStick.y.ReadValue();
+            if (Mathf.Abs(ry) > 0.60f && Mathf.Abs(ry - GetBase("gp:ry")) > 0.35f)
+            {
+                capturedToken = ry > 0f ? "rightStick/up" : "rightStick/down";
+                return true;
+            }
+
+            return false;
+        }
+
+        public static bool TryCaptureRebind(
+            int deviceMode,
+            MM2ControlAction action,
+            Dictionary<string, float> baselines,
+            out string capturedToken,
+            out bool cancelled)
+        {
+            capturedToken = null;
+            cancelled = false;
+
+            var kb = UnityEngine.InputSystem.Keyboard.current;
+            if (kb != null && kb.escapeKey.wasPressedThisFrame)
+            {
+                cancelled = true;
+                return false;
+            }
+
+            if (deviceMode == 0)
+            {
+                if (kb == null) return false;
+                var allKeys = kb.allKeys;
+                for (int i = 0; i < allKeys.Count; i++)
+                {
+                    var keyCtrl = allKeys[i];
+                    if (keyCtrl == null ||
+                        keyCtrl.keyCode == UnityEngine.InputSystem.Key.None ||
+                        keyCtrl.keyCode == UnityEngine.InputSystem.Key.Escape)
+                    {
+                        continue;
+                    }
+                    if (keyCtrl.wasPressedThisFrame)
+                    {
+                        capturedToken = keyCtrl.keyCode.ToString();
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            if (deviceMode == 1)
+            {
+                return TryCaptureGamepadRebind(UnityEngine.InputSystem.Gamepad.current, baselines, out capturedToken);
+            }
+
+            if (deviceMode == 2)
+            {
+                var dev = GetActiveWheelDevice();
+                if (dev == null) return false;
+                if (dev is UnityEngine.InputSystem.Gamepad wgp)
+                {
+                    return TryCaptureGamepadRebind(wgp, baselines, out capturedToken);
+                }
+
+                if (_wheelButtons != null)
+                {
+                    for (int i = 0; i < _wheelButtons.Length; i++)
+                    {
+                        if (_wheelButtons[i] != null && _wheelButtons[i].wasPressedThisFrame)
+                        {
+                            capturedToken = $"btn:{i}";
+                            return true;
+                        }
+                    }
+                }
+
+                if (_wheelHat != null)
+                {
+                    if (_wheelHat.up.wasPressedThisFrame) { capturedToken = "hat:up"; return true; }
+                    if (_wheelHat.down.wasPressedThisFrame) { capturedToken = "hat:down"; return true; }
+                    if (_wheelHat.left.wasPressedThisFrame) { capturedToken = "hat:left"; return true; }
+                    if (_wheelHat.right.wasPressedThisFrame) { capturedToken = "hat:right"; return true; }
+                }
+
+                if (_wheelAllAxes != null)
+                {
+                    UnityEngine.InputSystem.Controls.AxisControl bestAxis = null;
+                    float bestDelta = 0.35f;
+                    float bestBase = 0f;
+                    float bestRaw = 0f;
+
+                    for (int i = 0; i < _wheelAllAxes.Length; i++)
+                    {
+                        var ax = _wheelAllAxes[i];
+                        if (ax == null || string.IsNullOrEmpty(ax.name)) continue;
+                        float baseVal = (baselines != null && baselines.TryGetValue("ax:" + ax.name, out float b)) ? b : 0f;
+                        float raw = ax.ReadValue();
+                        float delta = Mathf.Abs(raw - baseVal);
+                        if (delta > bestDelta)
+                        {
+                            bestDelta = delta;
+                            bestAxis = ax;
+                            bestBase = baseVal;
+                            bestRaw = raw;
+                        }
+                    }
+
+                    if (bestAxis != null)
+                    {
+                        int sign = (bestRaw - bestBase) >= 0f ? 1 : -1;
+                        bool isPedalStyle =
+                            action == MM2ControlAction.Accelerate ||
+                            action == MM2ControlAction.BrakeReverse ||
+                            Mathf.Abs(bestBase) > 0.55f;
+                        if (isPedalStyle)
+                        {
+                            capturedToken = string.Format(
+                                CultureInfo.InvariantCulture,
+                                "pedal:{0}:{1:F3}:{2}",
+                                bestAxis.name,
+                                bestBase,
+                                sign
+                            );
+                        }
+                        else
+                        {
+                            capturedToken = $"axis:{bestAxis.name}:{(sign >= 0 ? "+" : "-")}";
+                        }
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+#else
+        public static Dictionary<string, float> CaptureRebindBaselines(int deviceMode)
+        {
+            return new Dictionary<string, float>();
+        }
+
+        public static bool TryCaptureRebind(
+            int deviceMode,
+            MM2ControlAction action,
+            Dictionary<string, float> baselines,
+            out string capturedToken,
+            out bool cancelled)
+        {
+            capturedToken = null;
+            cancelled = Input.GetKeyDown(KeyCode.Escape);
+            return false;
+        }
+#endif
+
+        public static void ReadDrivingControls(out float steer, out float throttle, out bool handbrake)
+        {
+            steer = 0f;
+            throttle = 0f;
+            handbrake = false;
+
+#if ENABLE_INPUT_SYSTEM
+            float sensMult = GetSteeringSensitivityMultiplier();
+            if (IsWheelMode)
+            {
+                var wheelDev = GetActiveWheelDevice();
+                if (wheelDev != null)
+                {
+                    float gain = GetWheelSteerGain() * sensMult;
+                    float wheelDeadzone = GetWheelCenterDeadZone();
+                    string tokLeft = GetBinding(2, MM2ControlAction.SteerLeft);
+                    string tokRight = GetBinding(2, MM2ControlAction.SteerRight);
+                    string tokGas = GetBinding(2, MM2ControlAction.Accelerate);
+                    string tokBrake = GetBinding(2, MM2ControlAction.BrakeReverse);
+
+                    if (wheelDev is UnityEngine.InputSystem.Gamepad wgp)
+                    {
+                        float leftVal = tokLeft == "wheel:auto_steer_left"
+                            ? ReadGamepadTokenAnalog(wgp, "leftStick/left", wheelDeadzone, 0.04f)
+                            : ReadGamepadTokenAnalog(wgp, tokLeft, wheelDeadzone, 0.04f);
+                        float rightVal = tokRight == "wheel:auto_steer_right"
+                            ? ReadGamepadTokenAnalog(wgp, "leftStick/right", wheelDeadzone, 0.04f)
+                            : ReadGamepadTokenAnalog(wgp, tokRight, wheelDeadzone, 0.04f);
+                        steer = Mathf.Clamp((rightVal - leftVal) * gain, -1f, 1f);
+
+                        float gasVal = tokGas == "wheel:auto_gas"
+                            ? ReadGamepadTokenAnalog(wgp, "rightTrigger", wheelDeadzone, 0.04f)
+                            : ReadGamepadTokenAnalog(wgp, tokGas, wheelDeadzone, 0.04f);
+                        float brakeVal = tokBrake == "wheel:auto_brake"
+                            ? ReadGamepadTokenAnalog(wgp, "leftTrigger", wheelDeadzone, 0.04f)
+                            : ReadGamepadTokenAnalog(wgp, tokBrake, wheelDeadzone, 0.04f);
+                        throttle = Mathf.Clamp(gasVal - brakeVal, -1f, 1f);
+                        handbrake = IsWheelActionPressed(wheelDev, MM2ControlAction.Handbrake);
+                        return;
+                    }
+
+                    // HID / Joystick racing wheel
+                    float sLeft = 0f;
+                    float sRight = 0f;
+                    if (tokLeft == "wheel:auto_steer_left" && _wheelSteerAxis != null)
+                    {
+                        float rawL = -_wheelSteerAxis.ReadValue();
+                        if (rawL > wheelDeadzone) sLeft = (rawL - wheelDeadzone) / Mathf.Max(0.05f, 1f - wheelDeadzone);
+                    }
+                    else
+                    {
+                        sLeft = ReadCustomWheelAxisToken(tokLeft, wheelDeadzone);
+                    }
+
+                    if (tokRight == "wheel:auto_steer_right" && _wheelSteerAxis != null)
+                    {
+                        float rawR = _wheelSteerAxis.ReadValue();
+                        if (rawR > wheelDeadzone) sRight = (rawR - wheelDeadzone) / Mathf.Max(0.05f, 1f - wheelDeadzone);
+                    }
+                    else
+                    {
+                        sRight = ReadCustomWheelAxisToken(tokRight, wheelDeadzone);
+                    }
+                    steer = Mathf.Clamp((sRight - sLeft) * gain, -1f, 1f);
+
+                    float gas = 0f;
+                    float brake = 0f;
+                    if (tokGas == "wheel:auto_gas" && tokBrake == "wheel:auto_brake" &&
+                        _wheelGasAxis == null && _wheelBrakeAxis == null && _wheelCombinedPedalAxis != null)
+                    {
+                        float rawP = _wheelCombinedPedalAxis.ReadValue() - _wheelCombinedRest;
+                        throttle = Mathf.Abs(rawP) < 0.04f ? 0f : Mathf.Clamp(rawP, -1f, 1f);
+                    }
+                    else
+                    {
+                        if (tokGas == "wheel:auto_gas")
+                        {
+                            if (_wheelGasAxis != null) gas = NormalizeWheelPedal(_wheelGasAxis.ReadValue(), _wheelGasRest);
+                            else if (_wheelCombinedPedalAxis != null) gas = Mathf.Clamp01(_wheelCombinedPedalAxis.ReadValue() - _wheelCombinedRest);
+                        }
+                        else
+                        {
+                            gas = ReadCustomWheelAxisToken(tokGas, 0.04f);
+                        }
+
+                        if (tokBrake == "wheel:auto_brake")
+                        {
+                            if (_wheelBrakeAxis != null) brake = NormalizeWheelPedal(_wheelBrakeAxis.ReadValue(), _wheelBrakeRest);
+                            else if (_wheelCombinedPedalAxis != null) brake = Mathf.Clamp01(_wheelCombinedRest - _wheelCombinedPedalAxis.ReadValue());
+                        }
+                        else
+                        {
+                            brake = ReadCustomWheelAxisToken(tokBrake, 0.04f);
+                        }
+                        throttle = Mathf.Clamp(gas - brake, -1f, 1f);
+                    }
+
+                    handbrake = IsWheelActionPressed(wheelDev, MM2ControlAction.Handbrake);
+                    var kbWheel = UnityEngine.InputSystem.Keyboard.current;
+                    if (kbWheel != null && IsKeyboardActionPressed(kbWheel, MM2ControlAction.Handbrake)) handbrake = true;
+                    return;
+                }
+            }
+
+            var gp = ActiveGamepad;
+            if (gp != null)
+            {
+                float stickDeadzone = GetControllerStickDeadZone();
+                string tokLeft = GetBinding(1, MM2ControlAction.SteerLeft);
+                string tokRight = GetBinding(1, MM2ControlAction.SteerRight);
+
+                float leftRaw = ReadGamepadTokenAnalog(gp, tokLeft, stickDeadzone);
+                float rightRaw = ReadGamepadTokenAnalog(gp, tokRight, stickDeadzone);
+                float leftSteer = IsGamepadStickToken(tokLeft) ? Mathf.Pow(leftRaw, 1.35f) * sensMult : leftRaw;
+                float rightSteer = IsGamepadStickToken(tokRight) ? Mathf.Pow(rightRaw, 1.35f) * sensMult : rightRaw;
+                steer = Mathf.Clamp(rightSteer - leftSteer, -1f, 1f);
+
+                if (Mathf.Abs(steer) < 0.001f)
+                {
+                    if (tokLeft == GetDefaultBinding(1, MM2ControlAction.SteerLeft) &&
+                        !IsTokenAssignedAnywhere(1, "dpad/left") && gp.dpad.left.isPressed)
+                    {
+                        steer -= 1f;
+                    }
+                    if (tokRight == GetDefaultBinding(1, MM2ControlAction.SteerRight) &&
+                        !IsTokenAssignedAnywhere(1, "dpad/right") && gp.dpad.right.isPressed)
+                    {
+                        steer += 1f;
+                    }
+                }
+
+                float gas = ReadGamepadTokenAnalog(gp, GetBinding(1, MM2ControlAction.Accelerate), stickDeadzone);
+                float brake = ReadGamepadTokenAnalog(gp, GetBinding(1, MM2ControlAction.BrakeReverse), stickDeadzone);
+                throttle = Mathf.Clamp(gas - brake, -1f, 1f);
+                handbrake = IsGamepadActionPressed(gp, MM2ControlAction.Handbrake, 1);
+                return;
+            }
+
+            if (ShouldReadKeyboardForDriving)
+            {
+                var kb = UnityEngine.InputSystem.Keyboard.current;
+                if (kb != null)
+                {
+                    if (IsKeyboardActionPressed(kb, MM2ControlAction.Accelerate)) throttle += 1f;
+                    if (IsKeyboardActionPressed(kb, MM2ControlAction.BrakeReverse)) throttle -= 1f;
+                    if (IsKeyboardActionPressed(kb, MM2ControlAction.SteerLeft)) steer -= 1f;
+                    if (IsKeyboardActionPressed(kb, MM2ControlAction.SteerRight)) steer += 1f;
+                    if (IsKeyboardActionPressed(kb, MM2ControlAction.Handbrake)) handbrake = true;
+                }
+            }
+#else
+            steer = Input.GetAxis("Horizontal");
+            if (IsWheelMode) steer = Mathf.Clamp(steer * GetWheelSteerGain(), -1f, 1f);
+            throttle = Input.GetAxis("Vertical");
+            handbrake = Input.GetKey(KeyCode.Space) || (IsGamepadOrWheelMode && Input.GetKey(KeyCode.JoystickButton0));
+#endif
+        }
+
+        private static bool WasSecondaryActionPressedThisFrame(MM2ControlAction action)
+        {
+#if ENABLE_INPUT_SYSTEM
+            if (IsWheelMode)
+            {
+                var wheelDev = GetActiveWheelDevice();
+                if (wheelDev != null && WasWheelActionPressedThisFrame(wheelDev, action)) return true;
+            }
+            var gp = ActiveGamepad;
+            if (gp != null && WasGamepadActionPressedThisFrame(gp, action, 1)) return true;
+            if (ShouldReadKeyboardForSecondary)
+            {
+                var kb = UnityEngine.InputSystem.Keyboard.current;
+                if (kb != null && WasKeyboardActionPressedThisFrame(kb, action)) return true;
+            }
+            return false;
+#else
+            return false;
+#endif
+        }
+
+        public static bool WasHeadlightsTogglePressedThisFrame()
+        {
+#if ENABLE_INPUT_SYSTEM
+            return WasSecondaryActionPressedThisFrame(MM2ControlAction.Headlights);
+#else
+            return Input.GetKeyDown(KeyCode.L);
+#endif
+        }
+
+        public static bool WasShiftUpPressedThisFrame()
+        {
+#if ENABLE_INPUT_SYSTEM
+            return WasSecondaryActionPressedThisFrame(MM2ControlAction.ShiftUp);
+#else
+            return Input.GetKeyDown(KeyCode.A) ||
+                   (IsGamepadOrWheelMode && Input.GetKeyDown(KeyCode.JoystickButton5));
+#endif
+        }
+
+        public static bool WasShiftDownPressedThisFrame()
+        {
+#if ENABLE_INPUT_SYSTEM
+            return WasSecondaryActionPressedThisFrame(MM2ControlAction.ShiftDown);
+#else
+            return Input.GetKeyDown(KeyCode.Z) ||
+                   (IsGamepadOrWheelMode && Input.GetKeyDown(KeyCode.JoystickButton4));
+#endif
+        }
+
+        public static void ReadHornAndSiren(out bool pressed, out bool justPressed)
+        {
+            pressed = false;
+            justPressed = false;
+#if ENABLE_INPUT_SYSTEM
+            if (IsWheelMode)
+            {
+                var wheelDev = GetActiveWheelDevice();
+                if (wheelDev != null)
+                {
+                    if (IsWheelActionPressed(wheelDev, MM2ControlAction.HornSiren)) pressed = true;
+                    if (WasWheelActionPressedThisFrame(wheelDev, MM2ControlAction.HornSiren)) justPressed = true;
+                }
+            }
+
+            var gp = ActiveGamepad;
+            if (gp != null)
+            {
+                if (IsGamepadActionPressed(gp, MM2ControlAction.HornSiren, 1)) pressed = true;
+                if (WasGamepadActionPressedThisFrame(gp, MM2ControlAction.HornSiren, 1)) justPressed = true;
+                return;
+            }
+            if (ShouldReadKeyboardForSecondary)
+            {
+                var kb = UnityEngine.InputSystem.Keyboard.current;
+                if (kb != null)
+                {
+                    if (IsKeyboardActionPressed(kb, MM2ControlAction.HornSiren)) pressed = true;
+                    if (WasKeyboardActionPressedThisFrame(kb, MM2ControlAction.HornSiren)) justPressed = true;
+                }
+            }
+#else
+            if (Input.GetKey(KeyCode.Return) || Input.GetKey(KeyCode.KeypadEnter) ||
+                (IsGamepadOrWheelMode && Input.GetKey(KeyCode.JoystickButton2))) pressed = true;
+            if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter) ||
+                (IsGamepadOrWheelMode && Input.GetKeyDown(KeyCode.JoystickButton2))) justPressed = true;
+#endif
+        }
+
+        public static bool WasCameraSwitchPressedThisFrame()
+        {
+#if ENABLE_INPUT_SYSTEM
+            return WasSecondaryActionPressedThisFrame(MM2ControlAction.CameraView);
+#else
+            return Input.GetKeyDown(KeyCode.C) || (IsGamepadOrWheelMode && Input.GetKeyDown(KeyCode.JoystickButton3));
+#endif
+        }
+
+        public static bool WasMirrorTogglePressedThisFrame()
+        {
+#if ENABLE_INPUT_SYSTEM
+            return WasSecondaryActionPressedThisFrame(MM2ControlAction.RearViewMirror);
+#else
+            return Input.GetKeyDown(KeyCode.Backspace);
+#endif
+        }
+
+        public static bool WasMinimapZoomPressedThisFrame()
+        {
+#if ENABLE_INPUT_SYSTEM
+            return WasSecondaryActionPressedThisFrame(MM2ControlAction.MinimapZoom);
+#else
+            return Input.GetKeyDown(KeyCode.E);
+#endif
+        }
+
+        public static bool WasMinimapTogglePressedThisFrame()
+        {
+#if ENABLE_INPUT_SYSTEM
+            return WasSecondaryActionPressedThisFrame(MM2ControlAction.MinimapToggle);
+#else
+            return Input.GetKeyDown(KeyCode.Tab) || (IsGamepadOrWheelMode && Input.GetKeyDown(KeyCode.JoystickButton6));
+#endif
+        }
+
+        public static bool WasMinimapOrientationPressedThisFrame()
+        {
+#if ENABLE_INPUT_SYSTEM
+            if (WasSecondaryActionPressedThisFrame(MM2ControlAction.MinimapMode)) return true;
+            var kb = UnityEngine.InputSystem.Keyboard.current;
+            if (kb != null && WasKeyboardActionPressedThisFrame(kb, MM2ControlAction.MinimapMode)) return true;
+            return false;
+#else
+            return Input.GetKeyDown(KeyCode.F);
+#endif
+        }
+
+        public static bool WasPauseMenuPressedThisFrame()
+        {
+#if ENABLE_INPUT_SYSTEM
+            if (IsWheelMode)
+            {
+                var wheelDev = GetActiveWheelDevice();
+                if (wheelDev != null && WasWheelActionPressedThisFrame(wheelDev, MM2ControlAction.PauseMenu)) return true;
+            }
+            var gp = ActiveGamepad;
+            if (gp != null && WasGamepadActionPressedThisFrame(gp, MM2ControlAction.PauseMenu, 1)) return true;
+
+            var kb = UnityEngine.InputSystem.Keyboard.current;
+            if (kb != null)
+            {
+                if (WasKeyboardActionPressedThisFrame(kb, MM2ControlAction.PauseMenu)) return true;
+                // Keep Escape as an emergency pause/menu fallback if PauseMenu is unbound or in Controller/Wheel mode
+                if ((IsGamepadOrWheelMode || string.IsNullOrEmpty(GetBinding(0, MM2ControlAction.PauseMenu))) &&
+                    kb.escapeKey.wasPressedThisFrame)
+                {
+                    return true;
+                }
+            }
+            return false;
+#else
+            return Input.GetKeyDown(KeyCode.Escape) || (IsGamepadOrWheelMode && Input.GetKeyDown(KeyCode.JoystickButton7));
+#endif
+        }
+    }
+
+    /// <summary>
     /// Authentic Midtown Madness 2 Widescreen Menu System (Option A).
     /// Automatically initializes in menu scenes or overlays, and deactivates when "GO DRIVE" launches the track.
     /// </summary>
@@ -625,7 +2395,20 @@ namespace MM2.UI
             CrashCourseIntro = 4,
             CrashCourseHub = 5,
             Options = 6,
-            Help = 7
+            Help = 7,
+            OptionsVideo = 8,
+            OptionsController = 9,
+            OptionsGameplay = 10,
+            OptionsCustomizeControls = 11
+        }
+
+        private static bool IsOptionsScreen(MenuScreen screen)
+        {
+            return screen == MenuScreen.Options ||
+                   screen == MenuScreen.OptionsVideo ||
+                   screen == MenuScreen.OptionsController ||
+                   screen == MenuScreen.OptionsGameplay ||
+                   screen == MenuScreen.OptionsCustomizeControls;
         }
 
         [Header("Current State")]
@@ -697,15 +2480,28 @@ namespace MM2.UI
         private GameObject panelCrashCourseIntro;
         private GameObject panelCrashCourseHub;
         private GameObject panelOptions;
+        private GameObject panelOptionsVideo;
+        private GameObject panelOptionsController;
+        private GameObject panelOptionsGameplay;
+        private GameObject panelOptionsCustomizeControls;
         private GameObject panelHelp;
         private ScrollRect helpScrollRect;
         private GameObject activeModalOverlay;
 
         // Options Screen Interactive References
+        private Text txtOptionsHubSummary;
         private Text txtDisplayValue;
         private Text txtResolutionValue;
         private Text txtWindowModeValue;
+        private Text txtRoomVisibilityValue;
         private Text txtPhysicsEngineValue;
+        private Text txtInputDeviceValue;
+        private GameObject rowWheelSensitivity;
+        private Text txtWheelSensitivityValue;
+        private GameObject btnWheelCalibrateObj;
+        private RectTransform barSteerSensitivityFill;
+        private RectTransform barDeadZoneFill;
+        private Text txtControllerBindingsBody;
         private Image imgLiveUiCheckboxBox;
         private Image imgLiveUiCheckTick;
         private Text txtLiveUiCheckMark;
@@ -713,6 +2509,20 @@ namespace MM2.UI
         private Image imgDebugCheckboxBox;
         private Image imgVehicleReflectionsCheckboxBox;
         private Text txtOptionsBottomHelp;
+        private Text txtVideoOptionsBottomHelp;
+        private Text txtControllerOptionsBottomHelp;
+        private Text txtGameplayOptionsBottomHelp;
+        private Text txtCustomizeControlsBottomHelp;
+        private Text txtCustomizeDeviceValue;
+        private Text txtCustomizeDeviceStatus;
+        private ScrollRect customizeControlsScrollRect;
+        private Text[] customizeRowBindingTexts;
+        private Image[] customizeRowBindingBgs;
+        private int customizeDeviceMode = 0;
+        private bool isListeningForRebind = false;
+        private MM2ControlAction listeningRebindAction = MM2ControlAction.Accelerate;
+        private int rebindStartFrame = 0;
+        private Dictionary<string, float> rebindBaselines;
         private readonly List<DisplayInfo> availableDisplays = new List<DisplayInfo>();
         private string[] displayLabels = { "1: Display 1" };
         private int idxDisplay = 0;
@@ -721,9 +2531,19 @@ namespace MM2.UI
         private int idxResolution = 0;
         private static readonly string[] windowModeLabels = { "Fullscreen Window", "Exclusive Fullscreen", "Windowed" };
         private int idxWindowMode = 0;
+        private static readonly string[] roomVisibilityLabels = { "Visible CPVS Rooms (MM2 Default)", "2 Hops (Extended)", "3 Hops (Ultra Far)", "Full Map (No Culling)" };
+        private int idxRoomVisibility = 1;
         private static readonly string[] physicsEngineLabels = { "Open Madness Arcade", "Authentic MM2 (AGE)" };
         private int idxPhysicsEngine = 0;
+        private static readonly string[] inputDeviceLabels = { "Keyboard", "Controller", "Racing Wheel" };
+        private int idxInputDevice = 0;
+        private static readonly string[] wheelSensitivityLabels = { "Standard (1:1)", "Medium (1.5x)", "High (2.2x)" };
+        private int idxWheelSensitivity = 0;
         private Coroutine activeMoveDisplayCoroutine;
+
+        // Controller Menu Focus Highlight
+        private RectTransform controllerFocusFrame;
+        private bool controllerFocusVisible;
 
         // Shared Top-Left Header Logo & Real Text Title
         private Image imgHeaderLogo;
@@ -1091,7 +2911,11 @@ namespace MM2.UI
                 ShowScreen(currentScreen);
             }
 
-            if (activeModalOverlay != null)
+            if (isListeningForRebind)
+            {
+                UpdateControlRebindListening();
+            }
+            else if (activeModalOverlay != null)
             {
                 bool submitPressed = false;
                 bool cancelPressed = false;
@@ -1101,6 +2925,20 @@ namespace MM2.UI
                 {
                     if (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame) submitPressed = true;
                     if (kb.escapeKey.wasPressedThisFrame) cancelPressed = true;
+                }
+                if (MM2Input.IsGamepadOrWheelMode)
+                {
+                    var gp = UnityEngine.InputSystem.Gamepad.current;
+                    if (gp != null)
+                    {
+                        if (gp.buttonSouth.wasPressedThisFrame) submitPressed = true;
+                        if (gp.buttonEast.wasPressedThisFrame) cancelPressed = true;
+                    }
+                    if (MM2Input.WasWheelMenuNavPressedThisFrame(out bool wSub, out bool wCan))
+                    {
+                        if (wSub) submitPressed = true;
+                        if (wCan) cancelPressed = true;
+                    }
                 }
 #else
                 if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) submitPressed = true;
@@ -1122,6 +2960,10 @@ namespace MM2.UI
                     CloseActiveModal();
                 }
             }
+            else
+            {
+                UpdateControllerMenuNavigation();
+            }
 
             if (canvasRootRect != null)
             {
@@ -1136,10 +2978,238 @@ namespace MM2.UI
             }
 
             UpdateLiveMenuBackgroundCamera();
+            UpdateControllerFocusFrame();
 
             if (showcaseCarPivot != null && currentScreen == MenuScreen.SelectVehicle)
             {
-                showcaseCarPivot.Rotate(0f, 28f * Time.unscaledDeltaTime, 0f, Space.Self);
+                float spinSpeed = 28f;
+#if ENABLE_INPUT_SYSTEM
+                if (MM2Input.IsControllerMode && UnityEngine.InputSystem.Gamepad.current != null)
+                {
+                    float rsx = UnityEngine.InputSystem.Gamepad.current.rightStick.x.ReadValue();
+                    if (Mathf.Abs(rsx) > 0.15f)
+                    {
+                        spinSpeed = -rsx * 130f;
+                    }
+                }
+#endif
+                showcaseCarPivot.Rotate(0f, spinSpeed * Time.unscaledDeltaTime, 0f, Space.Self);
+            }
+        }
+
+        private GameObject GetActiveMenuPanel()
+        {
+            switch (currentScreen)
+            {
+                case MenuScreen.MainMenu: return panelMainMenu;
+                case MenuScreen.Races: return panelRaces;
+                case MenuScreen.SelectVehicle: return panelSelectVehicle;
+                case MenuScreen.EventResults: return panelEventResults;
+                case MenuScreen.CrashCourseIntro: return panelCrashCourseIntro;
+                case MenuScreen.CrashCourseHub: return panelCrashCourseHub;
+                case MenuScreen.Options: return panelOptions;
+                case MenuScreen.OptionsVideo: return panelOptionsVideo;
+                case MenuScreen.OptionsController: return panelOptionsController;
+                case MenuScreen.OptionsGameplay: return panelOptionsGameplay;
+                case MenuScreen.OptionsCustomizeControls: return panelOptionsCustomizeControls;
+                case MenuScreen.Help: return panelHelp;
+                default: return panelMainMenu;
+            }
+        }
+
+        private void UpdateControllerMenuNavigation()
+        {
+#if ENABLE_INPUT_SYSTEM
+            if (!MM2Input.IsGamepadOrWheelMode)
+            {
+                SetControllerFocusVisible(false);
+                return;
+            }
+
+            var mouse = UnityEngine.InputSystem.Mouse.current;
+            if (mouse != null && mouse.delta.ReadValue().sqrMagnitude > 4f)
+            {
+                SetControllerFocusVisible(false);
+            }
+
+            var gp = UnityEngine.InputSystem.Gamepad.current;
+            bool wheelNav = MM2Input.WasWheelMenuNavPressedThisFrame(out bool wheelSubmit, out bool wheelCancel);
+            if (gp == null && !wheelNav) return;
+
+            bool navMoved = wheelNav || (gp != null && (
+                gp.dpad.up.wasPressedThisFrame ||
+                gp.dpad.down.wasPressedThisFrame ||
+                gp.dpad.left.wasPressedThisFrame ||
+                gp.dpad.right.wasPressedThisFrame ||
+                gp.leftStick.ReadValue().sqrMagnitude > 0.25f));
+
+            bool backPressed = wheelCancel || (gp != null && gp.buttonEast.wasPressedThisFrame);
+            bool submitPressed = wheelSubmit || (gp != null && gp.buttonSouth.wasPressedThisFrame);
+
+            if (backPressed)
+            {
+                if (activeDropdownOverlay != null)
+                {
+                    CloseActiveDropdown();
+                    return;
+                }
+
+                switch (currentScreen)
+                {
+                    case MenuScreen.OptionsCustomizeControls:
+                        ShowScreen(MenuScreen.OptionsController);
+                        return;
+                    case MenuScreen.OptionsVideo:
+                    case MenuScreen.OptionsController:
+                    case MenuScreen.OptionsGameplay:
+                        ShowScreen(MenuScreen.Options);
+                        return;
+                    case MenuScreen.Options:
+                    case MenuScreen.Help:
+                        ShowScreen(previousScreenBeforeOptions);
+                        return;
+                    case MenuScreen.SelectVehicle:
+                        ShowScreen(MenuScreen.Races);
+                        return;
+                    case MenuScreen.CrashCourseHub:
+                        ShowScreen(MenuScreen.CrashCourseIntro);
+                        return;
+                    case MenuScreen.Races:
+                    case MenuScreen.CrashCourseIntro:
+                    case MenuScreen.EventResults:
+                        ShowScreen(MenuScreen.MainMenu);
+                        return;
+                }
+            }
+
+            if (navMoved || submitPressed)
+            {
+                SetControllerFocusVisible(true);
+                EventSystem es = EventSystem.current;
+                if (es != null)
+                {
+                    GameObject cur = es.currentSelectedGameObject;
+                    GameObject activeRoot = activeDropdownOverlay != null ? activeDropdownOverlay : GetActiveMenuPanel();
+                    bool validSelection = cur != null && cur.activeInHierarchy &&
+                                          cur.name != "DismissBlocker" &&
+                                          (activeRoot == null || cur.transform.IsChildOf(activeRoot.transform));
+
+                    if (!validSelection && activeRoot != null)
+                    {
+                        Button[] btns = activeRoot.GetComponentsInChildren<Button>(false);
+                        for (int i = 0; i < btns.Length; i++)
+                        {
+                            Button b = btns[i];
+                            if (b != null && b.interactable && b.gameObject.activeInHierarchy && b.name != "DismissBlocker")
+                            {
+                                es.SetSelectedGameObject(b.gameObject);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+#endif
+        }
+
+        private void SetControllerFocusVisible(bool visible)
+        {
+            controllerFocusVisible = visible;
+            if (controllerFocusFrame != null)
+            {
+                controllerFocusFrame.gameObject.SetActive(visible);
+            }
+        }
+
+        private void EnsureControllerFocusFrame()
+        {
+            if (controllerFocusFrame != null || canvasRootRect == null) return;
+
+            bool prevSuppress = suppressResponsiveRegistration;
+            suppressResponsiveRegistration = true;
+            try
+            {
+                GameObject frameGo = CreateUIObject("MM2_ControllerFocusFrame", canvasRootRect);
+                controllerFocusFrame = frameGo.GetComponent<RectTransform>();
+                controllerFocusFrame.anchorMin = new Vector2(0.5f, 0.5f);
+                controllerFocusFrame.anchorMax = new Vector2(0.5f, 0.5f);
+                controllerFocusFrame.pivot = new Vector2(0.5f, 0.5f);
+
+                Color32 focusYellow = new Color32(255, 240, 25, 245);
+                const float thickness = 4f;
+
+                void AddBorder(string name, Vector2 aMin, Vector2 aMax, Vector2 offsetMin, Vector2 offsetMax)
+                {
+                    GameObject edge = CreateUIObject(name, controllerFocusFrame);
+                    RectTransform rt = edge.GetComponent<RectTransform>();
+                    rt.anchorMin = aMin;
+                    rt.anchorMax = aMax;
+                    rt.offsetMin = offsetMin;
+                    rt.offsetMax = offsetMax;
+                    Image img = edge.AddComponent<Image>();
+                    img.color = focusYellow;
+                    img.raycastTarget = false;
+                }
+
+                AddBorder("Top", new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, -thickness), Vector2.zero);
+                AddBorder("Bottom", new Vector2(0f, 0f), new Vector2(1f, 0f), Vector2.zero, new Vector2(0f, thickness));
+                AddBorder("Left", new Vector2(0f, 0f), new Vector2(0f, 1f), Vector2.zero, new Vector2(thickness, 0f));
+                AddBorder("Right", new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(-thickness, 0f), Vector2.zero);
+
+                frameGo.SetActive(false);
+            }
+            finally
+            {
+                suppressResponsiveRegistration = prevSuppress;
+            }
+        }
+
+        private void UpdateControllerFocusFrame()
+        {
+            if (!controllerFocusVisible || !MM2Input.IsGamepadOrWheelMode || canvasRootRect == null)
+            {
+                if (controllerFocusFrame != null && controllerFocusFrame.gameObject.activeSelf)
+                {
+                    controllerFocusFrame.gameObject.SetActive(false);
+                }
+                return;
+            }
+
+            EventSystem es = EventSystem.current;
+            GameObject sel = es != null ? es.currentSelectedGameObject : null;
+            if (sel == null || !sel.activeInHierarchy || sel.name == "DismissBlocker")
+            {
+                if (controllerFocusFrame != null && controllerFocusFrame.gameObject.activeSelf)
+                {
+                    controllerFocusFrame.gameObject.SetActive(false);
+                }
+                return;
+            }
+
+            RectTransform selRt = sel.GetComponent<RectTransform>();
+            if (selRt == null) return;
+
+            EnsureControllerFocusFrame();
+            if (controllerFocusFrame == null) return;
+
+            Vector3[] corners = new Vector3[4];
+            selRt.GetWorldCorners(corners);
+            Vector3 minLocal = canvasRootRect.InverseTransformPoint(corners[0]);
+            Vector3 maxLocal = canvasRootRect.InverseTransformPoint(corners[2]);
+            float w = Mathf.Abs(maxLocal.x - minLocal.x);
+            float h = Mathf.Abs(maxLocal.y - minLocal.y);
+            if (w < 8f || h < 8f)
+            {
+                controllerFocusFrame.gameObject.SetActive(false);
+                return;
+            }
+
+            controllerFocusFrame.SetAsLastSibling();
+            controllerFocusFrame.anchoredPosition = new Vector2((minLocal.x + maxLocal.x) * 0.5f, (minLocal.y + maxLocal.y) * 0.5f);
+            controllerFocusFrame.sizeDelta = new Vector2(w + 8f, h + 8f);
+            if (!controllerFocusFrame.gameObject.activeSelf)
+            {
+                controllerFocusFrame.gameObject.SetActive(true);
             }
         }
 
@@ -1774,6 +3844,22 @@ namespace MM2.UI
             StretchFull(panelOptions.GetComponent<RectTransform>());
             BuildOptionsScreen(panelOptions.transform);
 
+            panelOptionsVideo = CreateUIObject("Screen_OptionsVideo", rootRect);
+            StretchFull(panelOptionsVideo.GetComponent<RectTransform>());
+            BuildVideoOptionsScreen(panelOptionsVideo.transform);
+
+            panelOptionsController = CreateUIObject("Screen_OptionsController", rootRect);
+            StretchFull(panelOptionsController.GetComponent<RectTransform>());
+            BuildControllerOptionsScreen(panelOptionsController.transform);
+
+            panelOptionsGameplay = CreateUIObject("Screen_OptionsGameplay", rootRect);
+            StretchFull(panelOptionsGameplay.GetComponent<RectTransform>());
+            BuildGameplayOptionsScreen(panelOptionsGameplay.transform);
+
+            panelOptionsCustomizeControls = CreateUIObject("Screen_OptionsCustomizeControls", rootRect);
+            StretchFull(panelOptionsCustomizeControls.GetComponent<RectTransform>());
+            BuildCustomizeControlsScreen(panelOptionsCustomizeControls.transform);
+
             panelHelp = CreateUIObject("Screen_Help", rootRect);
             StretchFull(panelHelp.GetComponent<RectTransform>());
             BuildHelpScreen(panelHelp.transform);
@@ -1794,12 +3880,16 @@ namespace MM2.UI
             {
                 CloseActiveDropdown();
                 CloseActiveModal();
-                if (currentScreen != MenuScreen.Options)
+                if (!IsOptionsScreen(currentScreen))
                 {
                     if (currentScreen != MenuScreen.Help)
                     {
                         previousScreenBeforeOptions = currentScreen;
                     }
+                    ShowScreen(MenuScreen.Options);
+                }
+                else if (currentScreen != MenuScreen.Options)
+                {
                     ShowScreen(MenuScreen.Options);
                 }
                 else
@@ -1813,7 +3903,7 @@ namespace MM2.UI
                 CloseActiveModal();
                 if (currentScreen != MenuScreen.Help)
                 {
-                    if (currentScreen != MenuScreen.Options)
+                    if (!IsOptionsScreen(currentScreen))
                     {
                         previousScreenBeforeOptions = currentScreen;
                     }
@@ -3830,6 +5920,8 @@ namespace MM2.UI
                 ? Mathf.Clamp(MM2GameSession.SavedWindowMode, 0, windowModeLabels.Length - 1)
                 : MM2GameSession.WindowModeIndexFromFullScreenMode(Screen.fullScreenMode);
             idxPhysicsEngine = Mathf.Clamp(MM2GameSession.PhysicsEngine, 0, physicsEngineLabels.Length - 1);
+            idxInputDevice = Mathf.Clamp(MM2GameSession.InputDevice, 0, inputDeviceLabels.Length - 1);
+            idxWheelSensitivity = Mathf.Clamp(MM2GameSession.WheelSensitivity, 0, wheelSensitivityLabels.Length - 1);
         }
 
         private void ApplySavedDisplayOnStartup()
@@ -3921,20 +6013,25 @@ namespace MM2.UI
             idxResolution = bestIdx;
         }
 
+        // =====================================================================
+        // OPTIONS HUB & SUB-PAGES (VIDEO, CONTROLLER, GAMEPLAY)
+        // Modeled after the original Midtown Madness 2 multi-page Options layout.
+        // =====================================================================
         private void BuildOptionsScreen(Transform parent)
         {
             PopulateAvailableDisplays();
             PopulateAvailableResolutions();
 
-            // 1. Left Column Recessed Black Box: Configuration Overview
-            GameObject leftBox = CreateSlicedBox("Box_OptionsInfo", parent, spBoxBlack9, 118f, 132f, 688f, 706f);
             Color32 headerBlue = new Color32(48, 128, 255, 255);
             Color32 bodyWhite = new Color32(220, 228, 240, 255);
 
+            // 1. Left Column Recessed Black Box: Active Configuration Summary
+            GameObject leftBox = CreateSlicedBox("Box_OptionsHubSummary", parent, spBoxBlack9, 118f, 132f, 688f, 560f);
+
             CreateShadowLabel(
-                "Lbl_OptionsOverviewTitle",
+                "Lbl_OptionsHubTitle",
                 leftBox.transform,
-                "Configuration",
+                "Current Configuration",
                 24f,
                 22f,
                 640f,
@@ -3945,32 +6042,33 @@ namespace MM2.UI
                 fontUIExtraBold
             );
 
-            CreateShadowLabel(
-                "Lbl_OptionsOverviewBody",
+            txtOptionsHubSummary = CreateShadowLabel(
+                "Txt_OptionsHubSummary",
                 leftBox.transform,
-                "Configure display, vehicle physics engine, and interface settings.\n\n" +
-                "• Display Monitor & Resolution: Choose which connected screen and rendering resolution to use.\n\n" +
-                "• Window Mode: Switch between Fullscreen Window, Exclusive Fullscreen, or Windowed.\n\n" +
-                "• Physics Engine: Choose between Open Madness Arcade (WheelCollider + assists) or Authentic MM2 (AGE brush-tire & raycast suspension).\n\n" +
-                "• Live UI Background: Renders a real-time 3D scene behind the menus instead of the static backdrop.\n\n" +
-                "• Show FPS Counter: Displays a real-time frames-per-second counter during gameplay.\n\n" +
-                "• Glossy Vehicle Reflections: Enables sky-horizon reflection cubemaps and clearcoat paint shine on vehicles.",
+                "",
                 24f,
                 84f,
                 640f,
-                600f,
+                456f,
                 23,
                 TextAnchor.UpperLeft,
                 bodyWhite,
                 fontUIBold
             );
 
-            // 2. Bottom-Left Recessed Black Status Box
+            // 2. Left-Column "ABOUT OPEN MADNESS" Button (matching original MM2 Options hub)
+            CreateGlowButton("Btn_AboutOpenMadness", parent, "ABOUT OPEN MADNESS", 118f, 728f, 688f, 88f, 28, () =>
+            {
+                CloseActiveDropdown();
+                ShowScreen(MenuScreen.Help);
+            });
+
+            // 3. Bottom-Left Recessed Black Status Box
             GameObject helpBox = CreateSlicedBox("Box_OptionsBottomHelp", parent, spBoxBlack9, 108f, 882f, 695f, 175f);
             txtOptionsBottomHelp = CreateShadowLabel(
                 "Txt_OptionsBottomHelp",
                 helpBox.transform,
-                "Adjust display and interface settings on the right, or click BACK to return.",
+                "Choose Video, Controller, or Gameplay options on the right, or click BACK to return.",
                 22f,
                 16f,
                 650f,
@@ -3980,87 +6078,92 @@ namespace MM2.UI
                 new Color32(255, 240, 20, 255)
             );
 
-            // 3. Right Side Section Header
+            // 4. Right-Side Iconic Arrow Buttons (matching original MM2 bottom-right arrow stack;
+            //    leaves generous vertical space above y=640 for future pages like Audio, Network, etc.)
+            CreateRightArrowButton("Btn_OptionsGameplay", parent, "GAMEPLAY", 1345f, 640f, 540f, 122f, 28, () =>
+            {
+                ShowScreen(MenuScreen.OptionsGameplay);
+            });
+            CreateRightArrowButton("Btn_OptionsController", parent, "CONTROLLER", 1345f, 782f, 540f, 122f, 28, () =>
+            {
+                ShowScreen(MenuScreen.OptionsController);
+            });
+            CreateRightArrowButton("Btn_OptionsVideo", parent, "VIDEO", 1345f, 924f, 540f, 122f, 28, () =>
+            {
+                ShowScreen(MenuScreen.OptionsVideo);
+            });
+
+            // 5. Bottom-Center [ <-- BACK ] Button
+            CreateLeftBackButton("Btn_OptionsBack", parent, "BACK", 895f, 924f, 315f, 122f, 28, () =>
+            {
+                ShowScreen(previousScreenBeforeOptions);
+            });
+        }
+
+        private void BuildVideoOptionsScreen(Transform parent)
+        {
+            Color32 headerBlue = new Color32(48, 128, 255, 255);
+            Color32 bodyWhite = new Color32(220, 228, 240, 255);
             Color32 navyHeading = new Color32(8, 16, 84, 255);
-            CreateHeaderSubLabel("Lbl_OptionsSectionGraphics", parent, "DISPLAY & INTERFACE OPTIONS:", 876f, 120f, 980f, 44f, 32, navyHeading);
 
-            // 4a. Display / Monitor Dropdown Selector
-            CreateShadowLabel("Lbl_Display", parent, "DISPLAY", 860f, 195f, 330f, 60f, 36, TextAnchor.MiddleRight, Color.white);
-            txtDisplayValue = CreateSelectorBoxWithSteppers(
-                parent,
-                "Selector_Display",
-                1215f,
-                195f,
-                580f,
-                60f,
-                displayLabels.Length > 0 ? displayLabels[idxDisplay] : "1: Display 1",
-                onUp: () => CycleDisplay(-1),
-                onDown: () => CycleDisplay(1),
-                options: displayLabels,
-                getCurrentIndex: () => idxDisplay,
-                onSelectIndex: SetDisplayIndex,
-                getOptionsDynamic: () => displayLabels
+            // 1. Upper-Left Visual Toggles Box (inspired by original MM2 Graphics Options left panel)
+            GameObject leftTogglesBox = CreateSlicedBox("Box_VideoLeftToggles", parent, spBoxBlack9, 118f, 132f, 688f, 326f);
+
+            CreateShadowLabel(
+                "Lbl_VideoTogglesTitle",
+                leftTogglesBox.transform,
+                "Visual Effects & HUD",
+                24f,
+                18f,
+                640f,
+                42f,
+                30,
+                TextAnchor.MiddleLeft,
+                headerBlue,
+                fontUIExtraBold
             );
 
-            // 4b. Resolution Dropdown Selector
-            CreateShadowLabel("Lbl_Resolution", parent, "RESOLUTION", 860f, 275f, 330f, 60f, 36, TextAnchor.MiddleRight, Color.white);
-            txtResolutionValue = CreateSelectorBoxWithSteppers(
-                parent,
-                "Selector_Resolution",
-                1215f,
-                275f,
-                580f,
-                60f,
-                resolutionLabels.Length > 0 ? resolutionLabels[idxResolution] : $"{Screen.width} x {Screen.height}",
-                onUp: () => CycleResolution(-1),
-                onDown: () => CycleResolution(1),
-                options: resolutionLabels,
-                getCurrentIndex: () => idxResolution,
-                onSelectIndex: SetResolutionIndex,
-                getOptionsDynamic: () => resolutionLabels
+            // 1a. Glossy Vehicle Reflections
+            GameObject reflChkRow = CreateUIObject("Row_ToggleVehicleReflections", leftTogglesBox.transform);
+            SetTopLeftRect(reflChkRow.GetComponent<RectTransform>(), 24f, 76f, 640f, 64f);
+            Image reflRowHit = reflChkRow.AddComponent<Image>();
+            reflRowHit.color = new Color(0f, 0f, 0f, 0f);
+
+            imgVehicleReflectionsCheckboxBox = CreateSpriteImage(
+                "Box_VehicleReflectionsCheckbox",
+                reflChkRow.transform,
+                MM2GameSession.EnableVehicleReflections ? spCheckboxCheckedGreen : spCheckboxUnchecked,
+                0f,
+                6f,
+                52f,
+                52f
+            );
+            imgVehicleReflectionsCheckboxBox.raycastTarget = false;
+
+            CreateShadowLabel(
+                "Lbl_VehicleReflectionsCheckbox",
+                reflChkRow.transform,
+                "VEHICLE REFLECTIONS",
+                70f,
+                4f,
+                560f,
+                56f,
+                32,
+                TextAnchor.MiddleLeft,
+                Color.white
             );
 
-            // 4c. Window Mode Dropdown Selector
-            CreateShadowLabel("Lbl_WindowMode", parent, "WINDOW MODE", 860f, 355f, 330f, 60f, 36, TextAnchor.MiddleRight, Color.white);
-            txtWindowModeValue = CreateSelectorBoxWithSteppers(
-                parent,
-                "Selector_WindowMode",
-                1215f,
-                355f,
-                580f,
-                60f,
-                windowModeLabels[Mathf.Clamp(idxWindowMode, 0, windowModeLabels.Length - 1)],
-                onUp: () => CycleWindowMode(-1),
-                onDown: () => CycleWindowMode(1),
-                options: windowModeLabels,
-                getCurrentIndex: () => idxWindowMode,
-                onSelectIndex: SetWindowModeIndex,
-                getOptionsDynamic: () => windowModeLabels
-            );
+            Button reflChkBtn = reflChkRow.AddComponent<Button>();
+            reflChkBtn.targetGraphic = reflRowHit;
+            reflChkBtn.onClick.AddListener(() =>
+            {
+                CloseActiveDropdown();
+                ToggleVehicleReflections();
+            });
 
-            // 4d. Physics Engine Dropdown Selector
-            CreateShadowLabel("Lbl_PhysicsEngine", parent, "PHYSICS", 860f, 435f, 330f, 60f, 36, TextAnchor.MiddleRight, Color.white);
-            txtPhysicsEngineValue = CreateSelectorBoxWithSteppers(
-                parent,
-                "Selector_PhysicsEngine",
-                1215f,
-                435f,
-                580f,
-                60f,
-                physicsEngineLabels[Mathf.Clamp(idxPhysicsEngine, 0, physicsEngineLabels.Length - 1)],
-                onUp: () => CyclePhysicsEngine(-1),
-                onDown: () => CyclePhysicsEngine(1),
-                options: physicsEngineLabels,
-                getCurrentIndex: () => idxPhysicsEngine,
-                onSelectIndex: SetPhysicsEngineIndex,
-                getOptionsDynamic: () => physicsEngineLabels
-            );
-
-            CreateSolidRect("Divider_OptionsMid", parent, 832f, 522f, 1088f, 4f, new Color32(8, 8, 52, 255));
-
-            // 5. Checkbox: Enable / Disable Live 3D UI Background (Disabled by default)
-            GameObject chkRow = CreateUIObject("Row_ToggleLiveUI", parent);
-            SetTopLeftRect(chkRow.GetComponent<RectTransform>(), 910f, 552f, 860f, 64f);
+            // 1b. Live 3D UI Background
+            GameObject chkRow = CreateUIObject("Row_ToggleLiveUI", leftTogglesBox.transform);
+            SetTopLeftRect(chkRow.GetComponent<RectTransform>(), 24f, 152f, 640f, 64f);
             Image rowHit = chkRow.AddComponent<Image>();
             rowHit.color = new Color(0f, 0f, 0f, 0f);
 
@@ -4081,11 +6184,11 @@ namespace MM2.UI
                 "Lbl_LiveUiCheckbox",
                 chkRow.transform,
                 "LIVE 3D UI BACKGROUND",
-                74f,
+                70f,
                 4f,
-                760f,
+                560f,
                 56f,
-                36,
+                32,
                 TextAnchor.MiddleLeft,
                 Color.white
             );
@@ -4098,9 +6201,9 @@ namespace MM2.UI
                 ToggleLiveUiBackground();
             });
 
-            // 5b. Checkbox: Enable / Disable FPS Counter (Disabled by default)
-            GameObject fpsChkRow = CreateUIObject("Row_ToggleFpsCounter", parent);
-            SetTopLeftRect(fpsChkRow.GetComponent<RectTransform>(), 910f, 632f, 860f, 64f);
+            // 1c. Show FPS Counter
+            GameObject fpsChkRow = CreateUIObject("Row_ToggleFpsCounter", leftTogglesBox.transform);
+            SetTopLeftRect(fpsChkRow.GetComponent<RectTransform>(), 24f, 228f, 640f, 64f);
             Image fpsRowHit = fpsChkRow.AddComponent<Image>();
             fpsRowHit.color = new Color(0f, 0f, 0f, 0f);
 
@@ -4119,11 +6222,11 @@ namespace MM2.UI
                 "Lbl_FpsCheckbox",
                 fpsChkRow.transform,
                 "SHOW FPS COUNTER",
-                74f,
+                70f,
                 4f,
-                760f,
+                560f,
                 56f,
-                36,
+                32,
                 TextAnchor.MiddleLeft,
                 Color.white
             );
@@ -4136,9 +6239,663 @@ namespace MM2.UI
                 ToggleFpsCounter();
             });
 
-            // 5c. Checkbox: Enable / Disable Debug Mode (Disabled by default)
+            // 2. Mid-Left Scrollable Description Box
+            float infoBoxW = 688f;
+            float infoBoxH = 360f;
+            GameObject infoBox = CreateSlicedBox("Box_VideoInfo", parent, spBoxBlack9, 118f, 480f, infoBoxW, infoBoxH);
+            bool prevInfoSuppress = suppressResponsiveRegistration;
+            suppressResponsiveRegistration = true;
+            try
+            {
+                ScrollRect videoInfoScroll = CreateScrollableTableViewport(
+                    infoBox.transform,
+                    infoBoxW,
+                    infoBoxH,
+                    8f,
+                    out RectTransform infoContentRect,
+                    out float infoInnerW,
+                    out float _
+                );
+
+                string videoInfoText =
+                    "• Display & Resolution: Select which connected monitor and rendering resolution to use.\n\n" +
+                    "• Window Mode: Switch between Fullscreen Window, Exclusive Fullscreen, or Windowed.\n\n" +
+                    "• Culling Depth: Controls recursive CPVS room culling depth (MM2 default, 2–3 hops, or Full Map).\n\n" +
+                    "• Vehicle Reflections: Enables sky-horizon reflection cubemaps and clearcoat paint shine.\n\n" +
+                    "• Live 3D UI Background: Renders a live 3D city flyover behind the menu screens.\n\n" +
+                    "• Show FPS Counter: Displays a real-time frame rate counter in the top-right corner during gameplay.";
+
+                float padX = 16f;
+                float padY = 14f;
+                float textW = Mathf.Max(160f, infoInnerW - padX * 2f);
+                GameObject txtGo = CreateUIObject("Lbl_VideoInfoBody", infoContentRect);
+                SetTopLeftRect(txtGo.GetComponent<RectTransform>(), padX, padY, textW, 900f);
+
+                Text txtInfo = txtGo.AddComponent<Text>();
+                txtInfo.font = fontUIBold;
+                txtInfo.fontStyle = FontStyle.Normal;
+                txtInfo.fontSize = 22;
+                txtInfo.alignment = TextAnchor.UpperLeft;
+                txtInfo.color = bodyWhite;
+                txtInfo.horizontalOverflow = HorizontalWrapMode.Wrap;
+                txtInfo.verticalOverflow = VerticalWrapMode.Overflow;
+                txtInfo.raycastTarget = false;
+                txtInfo.text = videoInfoText;
+
+                Shadow sh = txtGo.AddComponent<Shadow>();
+                sh.effectColor = new Color(0f, 0f, 0f, 0.9f);
+                sh.effectDistance = new Vector2(2f, -2f);
+
+                Vector2 genExtents = new Vector2(textW, 0f);
+                TextGenerationSettings genSettings = txtInfo.GetGenerationSettings(genExtents);
+                float measuredH = txtInfo.cachedTextGeneratorForLayout.GetPreferredHeight(videoInfoText, genSettings) / Mathf.Max(0.01f, txtInfo.pixelsPerUnit);
+                float finalH = Mathf.Max(infoBoxH - 20f, measuredH + padY * 2f + 16f);
+                txtInfo.rectTransform.sizeDelta = new Vector2(textW, finalH);
+                infoContentRect.sizeDelta = new Vector2(infoInnerW, finalH);
+                videoInfoScroll.verticalNormalizedPosition = 1f;
+            }
+            finally
+            {
+                suppressResponsiveRegistration = prevInfoSuppress;
+            }
+
+            // 3. Bottom-Left Status Box
+            GameObject helpBox = CreateSlicedBox("Box_VideoBottomHelp", parent, spBoxBlack9, 108f, 882f, 695f, 175f);
+            txtVideoOptionsBottomHelp = CreateShadowLabel(
+                "Txt_VideoBottomHelp",
+                helpBox.transform,
+                "Adjust display and visual settings, or click BACK to return to Options.",
+                22f,
+                16f,
+                650f,
+                145f,
+                25,
+                TextAnchor.UpperLeft,
+                new Color32(255, 240, 20, 255)
+            );
+
+            // 4. Right Column: Display Settings
+            CreateHeaderSubLabel("Lbl_VideoSectionHeader", parent, "DISPLAY SETTINGS:", 876f, 120f, 980f, 44f, 32, navyHeading);
+
+            CreateShadowLabel("Lbl_Display", parent, "DISPLAY", 860f, 196f, 330f, 60f, 36, TextAnchor.MiddleRight, Color.white);
+            txtDisplayValue = CreateSelectorBoxWithSteppers(
+                parent,
+                "Selector_Display",
+                1215f,
+                196f,
+                580f,
+                60f,
+                displayLabels.Length > 0 ? displayLabels[idxDisplay] : "1: Display 1",
+                onUp: () => CycleDisplay(-1),
+                onDown: () => CycleDisplay(1),
+                options: displayLabels,
+                getCurrentIndex: () => idxDisplay,
+                onSelectIndex: SetDisplayIndex,
+                getOptionsDynamic: () => displayLabels
+            );
+
+            CreateShadowLabel("Lbl_Resolution", parent, "RESOLUTION", 860f, 286f, 330f, 60f, 36, TextAnchor.MiddleRight, Color.white);
+            txtResolutionValue = CreateSelectorBoxWithSteppers(
+                parent,
+                "Selector_Resolution",
+                1215f,
+                286f,
+                580f,
+                60f,
+                resolutionLabels.Length > 0 ? resolutionLabels[idxResolution] : $"{Screen.width} x {Screen.height}",
+                onUp: () => CycleResolution(-1),
+                onDown: () => CycleResolution(1),
+                options: resolutionLabels,
+                getCurrentIndex: () => idxResolution,
+                onSelectIndex: SetResolutionIndex,
+                getOptionsDynamic: () => resolutionLabels
+            );
+
+            CreateShadowLabel("Lbl_WindowMode", parent, "WINDOW MODE", 860f, 376f, 330f, 60f, 36, TextAnchor.MiddleRight, Color.white);
+            txtWindowModeValue = CreateSelectorBoxWithSteppers(
+                parent,
+                "Selector_WindowMode",
+                1215f,
+                376f,
+                580f,
+                60f,
+                windowModeLabels[Mathf.Clamp(idxWindowMode, 0, windowModeLabels.Length - 1)],
+                onUp: () => CycleWindowMode(-1),
+                onDown: () => CycleWindowMode(1),
+                options: windowModeLabels,
+                getCurrentIndex: () => idxWindowMode,
+                onSelectIndex: SetWindowModeIndex,
+                getOptionsDynamic: () => windowModeLabels
+            );
+
+            idxRoomVisibility = Mathf.Clamp(MM2GameSession.RoomVisibilityMode, 0, roomVisibilityLabels.Length - 1);
+            CreateShadowLabel("Lbl_RoomVisibility", parent, "CULLING DEPTH", 860f, 466f, 330f, 60f, 34, TextAnchor.MiddleRight, Color.white);
+            txtRoomVisibilityValue = CreateSelectorBoxWithSteppers(
+                parent,
+                "Selector_RoomVisibility",
+                1215f,
+                466f,
+                580f,
+                60f,
+                roomVisibilityLabels[idxRoomVisibility],
+                onUp: () => CycleRoomVisibility(-1),
+                onDown: () => CycleRoomVisibility(1),
+                options: roomVisibilityLabels,
+                getCurrentIndex: () => idxRoomVisibility,
+                onSelectIndex: SetRoomVisibilityIndex,
+                getOptionsDynamic: () => roomVisibilityLabels
+            );
+            if (txtRoomVisibilityValue != null)
+            {
+                txtRoomVisibilityValue.resizeTextForBestFit = true;
+                txtRoomVisibilityValue.resizeTextMinSize = 20;
+                txtRoomVisibilityValue.resizeTextMaxSize = 30;
+            }
+
+            // 5. Bottom Navigation: [ <-- BACK ] to Options Hub
+            CreateLeftBackButton("Btn_VideoOptionsBack", parent, "BACK", 895f, 950f, 315f, 118f, 28, () =>
+            {
+                ShowScreen(MenuScreen.Options);
+            });
+        }
+
+        private void BuildControllerOptionsScreen(Transform parent)
+        {
+            Color32 headerBlue = new Color32(48, 128, 255, 255);
+            Color32 bodyWhite = new Color32(220, 228, 240, 255);
+            Color32 navyHeading = new Color32(8, 16, 84, 255);
+
+            // 1. Left Column Recessed Black Box: Active Control Device & Bindings Reference
+            GameObject leftBox = CreateSlicedBox("Box_ControllerBindings", parent, spBoxBlack9, 118f, 132f, 688f, 706f);
+            CreateShadowLabel(
+                "Lbl_ControllerBindingsTitle",
+                leftBox.transform,
+                "Active Controls",
+                24f,
+                22f,
+                640f,
+                46f,
+                34,
+                TextAnchor.MiddleLeft,
+                headerBlue,
+                fontUIExtraBold
+            );
+
+            txtControllerBindingsBody = CreateShadowLabel(
+                "Txt_ControllerBindingsBody",
+                leftBox.transform,
+                "",
+                24f,
+                82f,
+                640f,
+                604f,
+                22,
+                TextAnchor.UpperLeft,
+                bodyWhite,
+                fontUIBold
+            );
+
+            // 2. Bottom-Left Status Box
+            GameObject helpBox = CreateSlicedBox("Box_ControllerBottomHelp", parent, spBoxBlack9, 108f, 882f, 695f, 175f);
+            txtControllerOptionsBottomHelp = CreateShadowLabel(
+                "Txt_ControllerBottomHelp",
+                helpBox.transform,
+                "Choose your driving device and tune sensitivity or dead zone, or click BACK to return.",
+                22f,
+                16f,
+                650f,
+                145f,
+                25,
+                TextAnchor.UpperLeft,
+                new Color32(255, 240, 20, 255)
+            );
+
+            // 3. Right Column (modeled after original MM2 Control Options screen)
+            CreateHeaderSubLabel("Lbl_ControllerSectionHeader", parent, "CONTROLLER & STEERING SETTINGS:", 876f, 120f, 980f, 44f, 32, navyHeading);
+
+            CreateShadowLabel("Lbl_InputDevice", parent, "CONTROLLER", 860f, 184f, 330f, 60f, 36, TextAnchor.MiddleRight, Color.white);
+            txtInputDeviceValue = CreateSelectorBoxWithSteppers(
+                parent,
+                "Selector_InputDevice",
+                1215f,
+                184f,
+                580f,
+                60f,
+                inputDeviceLabels[Mathf.Clamp(idxInputDevice, 0, inputDeviceLabels.Length - 1)],
+                onUp: () => CycleInputDevice(-1),
+                onDown: () => CycleInputDevice(1),
+                options: inputDeviceLabels,
+                getCurrentIndex: () => idxInputDevice,
+                onSelectIndex: SetInputDeviceIndex,
+                getOptionsDynamic: () => inputDeviceLabels
+            );
+
+            // Steering Sensitivity & Controller Dead Zone Sliders over MM2 blue wireframe grid
+            CreateTiledGridBox("Grid_ControlSliders", parent, 1430f, 266f, 415f, 164f, 11f, 5f);
+
+            barSteerSensitivityFill = CreateDensitySliderRow(
+                parent,
+                "STEERING SENSITIVITY",
+                282f,
+                MM2GameSession.SteeringSensitivity,
+                delta => AdjustSteeringSensitivity(delta),
+                pct => SetSteeringSensitivity(pct)
+            );
+
+            barDeadZoneFill = CreateDensitySliderRow(
+                parent,
+                "CONTROLLER DEAD ZONE",
+                360f,
+                MM2GameSession.ControllerDeadZone,
+                delta => AdjustControllerDeadZone(delta),
+                pct => SetControllerDeadZone(pct)
+            );
+
+            CreateSolidRect("Divider_ControllerMid", parent, 832f, 450f, 1088f, 4f, new Color32(8, 8, 52, 255));
+
+            // Contextual Racing Wheel Gain selector
+            rowWheelSensitivity = CreateUIObject("Row_WheelSensitivity", parent);
+            StretchFull(rowWheelSensitivity.GetComponent<RectTransform>());
+            CreateShadowLabel("Lbl_WheelSensitivity", rowWheelSensitivity.transform, "WHEEL GAIN", 860f, 474f, 330f, 60f, 36, TextAnchor.MiddleRight, Color.white);
+            txtWheelSensitivityValue = CreateSelectorBoxWithSteppers(
+                rowWheelSensitivity.transform,
+                "Selector_WheelSensitivity",
+                1215f,
+                474f,
+                580f,
+                60f,
+                wheelSensitivityLabels[Mathf.Clamp(idxWheelSensitivity, 0, wheelSensitivityLabels.Length - 1)],
+                onUp: () => CycleWheelSensitivity(-1),
+                onDown: () => CycleWheelSensitivity(1),
+                options: wheelSensitivityLabels,
+                getCurrentIndex: () => idxWheelSensitivity,
+                onSelectIndex: SetWheelSensitivityIndex,
+                getOptionsDynamic: () => wheelSensitivityLabels
+            );
+
+            // Customize Controls button (matching original MM2 Control Options)
+            CreateGlowButton("Btn_CustomizeControls", parent, "CUSTOMIZE CONTROLS", 1215f, 556f, 580f, 70f, 27, () =>
+            {
+                CloseActiveDropdown();
+                ShowScreen(MenuScreen.OptionsCustomizeControls);
+            });
+
+            Button btnCalibrate = CreateGlowButton("Btn_CalibrateWheel", parent, "CALIBRATE PEDALS", 1215f, 642f, 580f, 70f, 27, () =>
+            {
+                CloseActiveDropdown();
+                MM2Input.RecalibrateWheel();
+                RefreshOptionsUI();
+                string wheelName = MM2Input.GetConnectedWheelName();
+                string layout = MM2Input.GetConnectedWheelLayoutSummary();
+                SetControllerOptionsStatus(!string.IsNullOrEmpty(wheelName)
+                    ? $"Recalibrated {wheelName} ({layout}) with pedals at rest."
+                    : "No racing wheel detected. Connect your USB wheel and click CALIBRATE PEDALS again.");
+            });
+            btnWheelCalibrateObj = btnCalibrate.gameObject;
+
+            // Defaults button (matching original MM2 Control Options)
+            CreateGlowButton("Btn_ControllerDefaults", parent, "DEFAULTS", 1215f, 728f, 580f, 70f, 27, () =>
+            {
+                CloseActiveDropdown();
+                ResetControllerDefaults();
+            });
+
+            // 4. Bottom Navigation: [ <-- BACK ] to Options Hub
+            CreateLeftBackButton("Btn_ControllerOptionsBack", parent, "BACK", 895f, 950f, 315f, 118f, 28, () =>
+            {
+                ShowScreen(MenuScreen.Options);
+            });
+        }
+
+        private void BuildCustomizeControlsScreen(Transform parent)
+        {
+            Color32 headerBlue = new Color32(48, 128, 255, 255);
+            Color32 bodyWhite = new Color32(220, 228, 240, 255);
+            Color32 yellowVal = new Color32(255, 240, 20, 255);
+
+            // 1. Left Column Recessed Black Box: Device Picker & Instructions
+            GameObject leftBox = CreateSlicedBox("Box_CustomizeControlsInfo", parent, spBoxBlack9, 118f, 122f, 688f, 594f);
+            CreateShadowLabel(
+                "Lbl_CustomizeTitle",
+                leftBox.transform,
+                "Customize Controls",
+                24f,
+                20f,
+                640f,
+                46f,
+                34,
+                TextAnchor.MiddleLeft,
+                headerBlue,
+                fontUIExtraBold
+            );
+
+            CreateShadowLabel(
+                "Lbl_CustomizeDeviceCaption",
+                leftBox.transform,
+                "EDIT BINDINGS FOR:",
+                24f,
+                82f,
+                640f,
+                34f,
+                24,
+                TextAnchor.MiddleLeft,
+                Color.white,
+                fontCondensedExtraBold
+            );
+
+            txtCustomizeDeviceValue = CreateSelectorBoxWithSteppers(
+                leftBox.transform,
+                "Selector_CustomizeDevice",
+                24f,
+                124f,
+                640f,
+                56f,
+                inputDeviceLabels[Mathf.Clamp(customizeDeviceMode, 0, inputDeviceLabels.Length - 1)],
+                onUp: () => CycleCustomizeDevice(-1),
+                onDown: () => CycleCustomizeDevice(1),
+                options: inputDeviceLabels,
+                getCurrentIndex: () => customizeDeviceMode,
+                onSelectIndex: SetCustomizeDeviceIndex,
+                getOptionsDynamic: () => inputDeviceLabels
+            );
+
+            txtCustomizeDeviceStatus = CreateShadowLabel(
+                "Txt_CustomizeDeviceStatus",
+                leftBox.transform,
+                "",
+                24f,
+                194f,
+                640f,
+                64f,
+                21,
+                TextAnchor.UpperLeft,
+                yellowVal,
+                fontUIBold
+            );
+
+            CreateShadowLabel(
+                "Lbl_CustomizeInstructions",
+                leftBox.transform,
+                "• Click any binding on the right, then press a key, gamepad button, stick, trigger, or wheel pedal/axis to assign it.\n\n" +
+                "• Press Escape or click the active row again to cancel.\n\n" +
+                "• Click CLR on any row to unbind that action.\n\n" +
+                "• All custom bindings are saved automatically to settings.json.",
+                24f,
+                268f,
+                640f,
+                310f,
+                22,
+                TextAnchor.UpperLeft,
+                bodyWhite,
+                fontUIBold
+            );
+
+            // Reset Defaults button for the currently selected device
+            CreateGlowButton("Btn_CustomizeResetDefaults", parent, "RESET DEVICE DEFAULTS", 118f, 736f, 688f, 74f, 26, () =>
+            {
+                CloseActiveDropdown();
+                CancelRebindListening();
+                MM2Input.ResetBindingsToDefault(customizeDeviceMode);
+                MM2GameSession.SaveSettings();
+                RefreshCustomizeControlsUI();
+                RefreshOptionsUI();
+                SetCustomizeControlsStatus($"Reset all {inputDeviceLabels[customizeDeviceMode]} bindings to defaults (saved to settings.json).");
+            });
+
+            // 2. Bottom-Left Status Box
+            GameObject helpBox = CreateSlicedBox("Box_CustomizeBottomHelp", parent, spBoxBlack9, 108f, 882f, 695f, 175f);
+            txtCustomizeControlsBottomHelp = CreateShadowLabel(
+                "Txt_CustomizeBottomHelp",
+                helpBox.transform,
+                "Click any binding on the right to remap it, or click CLR to unbind.",
+                22f,
+                16f,
+                650f,
+                145f,
+                24,
+                TextAnchor.UpperLeft,
+                yellowVal
+            );
+
+            // 3. Right Column: Scrollable 15-Action Rebinding Table
+            const float tableW = 980f;
+            const float tableH = 800f;
+            const float headerH = 54f;
+            GameObject listBox = CreateSlicedBox("Box_CustomizeControlsList", parent, spBoxBlack9, 876f, 122f, tableW, tableH);
+
+            bool prevSuppress = suppressResponsiveRegistration;
+            suppressResponsiveRegistration = true;
+            try
+            {
+                // Column Headers
+                CreateShadowLabel(
+                    "Lbl_CustomizeColAction",
+                    listBox.transform,
+                    "ACTION",
+                    28f,
+                    12f,
+                    380f,
+                    36f,
+                    25,
+                    TextAnchor.MiddleLeft,
+                    headerBlue,
+                    fontUIExtraBold
+                );
+                CreateShadowLabel(
+                    "Lbl_CustomizeColBinding",
+                    listBox.transform,
+                    "ASSIGNED INPUT",
+                    420f,
+                    12f,
+                    410f,
+                    36f,
+                    25,
+                    TextAnchor.MiddleCenter,
+                    headerBlue,
+                    fontUIExtraBold
+                );
+                CreateSolidRect("Divider_CustomizeHeader", listBox.transform, 14f, headerH - 2f, tableW - 28f, 2f, new Color32(48, 128, 255, 160));
+
+                customizeControlsScrollRect = CreateScrollableTableViewport(
+                    listBox.transform,
+                    tableW,
+                    tableH,
+                    headerH,
+                    out RectTransform contentRect,
+                    out float innerW,
+                    out float _
+                );
+
+                var actions = MM2Input.AllActions;
+                customizeRowBindingTexts = new Text[actions.Length];
+                customizeRowBindingBgs = new Image[actions.Length];
+
+                const float rowH = 58f;
+                const float rowGap = 6f;
+                const float topPad = 8f;
+                float totalContentH = topPad * 2f + actions.Length * (rowH + rowGap);
+                contentRect.sizeDelta = new Vector2(innerW, Mathf.Max(tableH - headerH - 16f, totalContentH));
+
+                for (int i = 0; i < actions.Length; i++)
+                {
+                    MM2ControlAction act = actions[i];
+                    float rowY = topPad + i * (rowH + rowGap);
+
+                    GameObject rowGo = CreateUIObject($"BindRow_{act}", contentRect);
+                    SetTopLeftRect(rowGo.GetComponent<RectTransform>(), 4f, rowY, innerW - 8f, rowH);
+                    Image rowBg = rowGo.AddComponent<Image>();
+                    rowBg.color = (i % 2 == 0) ? new Color32(12, 18, 46, 175) : new Color32(8, 12, 32, 130);
+                    rowBg.raycastTarget = false;
+
+                    CreateShadowLabel(
+                        $"Lbl_Act_{act}",
+                        rowGo.transform,
+                        MM2Input.GetActionDisplayName(act),
+                        16f,
+                        4f,
+                        376f,
+                        rowH - 8f,
+                        25,
+                        TextAnchor.MiddleLeft,
+                        Color.white,
+                        fontCondensedExtraBold
+                    );
+
+                    // Main Binding Button
+                    float bindBtnX = 398f;
+                    float bindBtnW = Mathf.Max(280f, innerW - 8f - bindBtnX - 96f);
+                    GameObject bindBtnGo = CreateSlicedBox($"Btn_Bind_{act}", rowGo.transform, spBoxNavy9, bindBtnX, 5f, bindBtnW, rowH - 10f);
+                    Image bindBgImg = bindBtnGo.GetComponent<Image>();
+                    customizeRowBindingBgs[i] = bindBgImg;
+
+                    Text bindValTxt = CreateShadowLabel(
+                        $"Txt_Bind_{act}",
+                        bindBtnGo.transform,
+                        MM2Input.FormatBindingLabel(customizeDeviceMode, MM2Input.GetBinding(customizeDeviceMode, act)),
+                        10f,
+                        0f,
+                        bindBtnW - 20f,
+                        rowH - 10f,
+                        23,
+                        TextAnchor.MiddleCenter,
+                        yellowVal,
+                        fontUIBold
+                    );
+                    customizeRowBindingTexts[i] = bindValTxt;
+
+                    Button bindBtn = bindBtnGo.AddComponent<Button>();
+                    bindBtn.targetGraphic = bindBgImg;
+                    bindBtn.onClick.AddListener(() =>
+                    {
+                        CloseActiveDropdown();
+                        OnCustomizeRowClicked(act);
+                    });
+
+                    // Clear ("CLR") Button
+                    float clrBtnX = bindBtnX + bindBtnW + 8f;
+                    float clrBtnW = 78f;
+                    GameObject clrBtnGo = CreateSlicedBox($"Btn_Clr_{act}", rowGo.transform, spBoxBlack9, clrBtnX, 5f, clrBtnW, rowH - 10f);
+                    Image clrBgImg = clrBtnGo.GetComponent<Image>();
+                    clrBgImg.color = new Color32(255, 195, 195, 255);
+
+                    CreateShadowLabel(
+                        $"Txt_Clr_{act}",
+                        clrBtnGo.transform,
+                        "CLR",
+                        0f,
+                        0f,
+                        clrBtnW,
+                        rowH - 10f,
+                        21,
+                        TextAnchor.MiddleCenter,
+                        new Color32(255, 130, 120, 255),
+                        fontUIExtraBold
+                    );
+
+                    Button clrBtn = clrBtnGo.AddComponent<Button>();
+                    clrBtn.targetGraphic = clrBgImg;
+                    clrBtn.onClick.AddListener(() =>
+                    {
+                        CloseActiveDropdown();
+                        OnCustomizeRowClearClicked(act);
+                    });
+                }
+
+                customizeControlsScrollRect.verticalNormalizedPosition = 1f;
+            }
+            finally
+            {
+                suppressResponsiveRegistration = prevSuppress;
+            }
+
+            // 4. Bottom Navigation: [ <-- BACK ] to Control Options
+            CreateLeftBackButton("Btn_CustomizeControlsBack", parent, "BACK", 895f, 950f, 315f, 118f, 28, () =>
+            {
+                ShowScreen(MenuScreen.OptionsController);
+            });
+        }
+
+        private void BuildGameplayOptionsScreen(Transform parent)
+        {
+            Color32 headerBlue = new Color32(48, 128, 255, 255);
+            Color32 bodyWhite = new Color32(220, 228, 240, 255);
+            Color32 navyHeading = new Color32(8, 16, 84, 255);
+
+            // 1. Left Column Recessed Black Box: Gameplay Options Description
+            GameObject leftBox = CreateSlicedBox("Box_GameplayInfo", parent, spBoxBlack9, 118f, 132f, 688f, 706f);
+            CreateShadowLabel(
+                "Lbl_GameplayInfoTitle",
+                leftBox.transform,
+                "Gameplay & Physics",
+                24f,
+                22f,
+                640f,
+                46f,
+                34,
+                TextAnchor.MiddleLeft,
+                headerBlue,
+                fontUIExtraBold
+            );
+
+            CreateShadowLabel(
+                "Lbl_GameplayInfoBody",
+                leftBox.transform,
+                "Configure vehicle simulation behavior and gameplay overlays.\n\n" +
+                "• Physics Engine:\n" +
+                "  - Open Madness Arcade: Hybrid WheelCollider physics with arcade cornering & curb-climb assists.\n" +
+                "  - Authentic MM2 (AGE): Brush-tire, raycast suspension, and coupled drivetrain simulation ported from Angel Game Engine.\n\n" +
+                "• Debug Mode:\n" +
+                "  Displays Crash Course distance, telemetry, and damage diagnostic overlays during driving.",
+                24f,
+                86f,
+                640f,
+                596f,
+                23,
+                TextAnchor.UpperLeft,
+                bodyWhite,
+                fontUIBold
+            );
+
+            // 2. Bottom-Left Status Box
+            GameObject helpBox = CreateSlicedBox("Box_GameplayBottomHelp", parent, spBoxBlack9, 108f, 882f, 695f, 175f);
+            txtGameplayOptionsBottomHelp = CreateShadowLabel(
+                "Txt_GameplayBottomHelp",
+                helpBox.transform,
+                "Configure physics engine and gameplay toggles, or click BACK to return to Options.",
+                22f,
+                16f,
+                650f,
+                145f,
+                25,
+                TextAnchor.UpperLeft,
+                new Color32(255, 240, 20, 255)
+            );
+
+            // 3. Right Column: Vehicle & Gameplay Settings
+            CreateHeaderSubLabel("Lbl_GameplaySectionHeader", parent, "VEHICLE & GAMEPLAY SETTINGS:", 876f, 120f, 980f, 44f, 32, navyHeading);
+
+            CreateShadowLabel("Lbl_PhysicsEngine", parent, "PHYSICS", 860f, 196f, 330f, 60f, 36, TextAnchor.MiddleRight, Color.white);
+            txtPhysicsEngineValue = CreateSelectorBoxWithSteppers(
+                parent,
+                "Selector_PhysicsEngine",
+                1215f,
+                196f,
+                580f,
+                60f,
+                physicsEngineLabels[Mathf.Clamp(idxPhysicsEngine, 0, physicsEngineLabels.Length - 1)],
+                onUp: () => CyclePhysicsEngine(-1),
+                onDown: () => CyclePhysicsEngine(1),
+                options: physicsEngineLabels,
+                getCurrentIndex: () => idxPhysicsEngine,
+                onSelectIndex: SetPhysicsEngineIndex,
+                getOptionsDynamic: () => physicsEngineLabels
+            );
+
+            CreateSolidRect("Divider_GameplayMid", parent, 832f, 296f, 1088f, 4f, new Color32(8, 8, 52, 255));
+
+            // Debug Mode Checkbox
             GameObject dbgChkRow = CreateUIObject("Row_ToggleDebugMode", parent);
-            SetTopLeftRect(dbgChkRow.GetComponent<RectTransform>(), 910f, 712f, 860f, 64f);
+            SetTopLeftRect(dbgChkRow.GetComponent<RectTransform>(), 910f, 336f, 860f, 64f);
             Image dbgRowHit = dbgChkRow.AddComponent<Image>();
             dbgRowHit.color = new Color(0f, 0f, 0f, 0f);
 
@@ -4174,48 +6931,10 @@ namespace MM2.UI
                 ToggleDebugMode();
             });
 
-            // 5d. Checkbox: Enable / Disable Glossy Vehicle Reflections (Disabled by default)
-            GameObject reflChkRow = CreateUIObject("Row_ToggleVehicleReflections", parent);
-            SetTopLeftRect(reflChkRow.GetComponent<RectTransform>(), 910f, 792f, 860f, 64f);
-            Image reflRowHit = reflChkRow.AddComponent<Image>();
-            reflRowHit.color = new Color(0f, 0f, 0f, 0f);
-
-            imgVehicleReflectionsCheckboxBox = CreateSpriteImage(
-                "Box_VehicleReflectionsCheckbox",
-                reflChkRow.transform,
-                MM2GameSession.EnableVehicleReflections ? spCheckboxCheckedGreen : spCheckboxUnchecked,
-                0f,
-                6f,
-                52f,
-                52f
-            );
-            imgVehicleReflectionsCheckboxBox.raycastTarget = false;
-
-            CreateShadowLabel(
-                "Lbl_VehicleReflectionsCheckbox",
-                reflChkRow.transform,
-                "GLOSSY VEHICLE REFLECTIONS",
-                74f,
-                4f,
-                760f,
-                56f,
-                36,
-                TextAnchor.MiddleLeft,
-                Color.white
-            );
-
-            Button reflChkBtn = reflChkRow.AddComponent<Button>();
-            reflChkBtn.targetGraphic = reflRowHit;
-            reflChkBtn.onClick.AddListener(() =>
+            // 4. Bottom Navigation: [ <-- BACK ] to Options Hub
+            CreateLeftBackButton("Btn_GameplayOptionsBack", parent, "BACK", 895f, 950f, 315f, 118f, 28, () =>
             {
-                CloseActiveDropdown();
-                ToggleVehicleReflections();
-            });
-
-            // 6. Bottom-Left Navigation on Right Side: [ <-- BACK ]
-            CreateLeftBackButton("Btn_OptionsBack", parent, "BACK", 895f, 950f, 315f, 118f, 28, () =>
-            {
-                ShowScreen(previousScreenBeforeOptions);
+                ShowScreen(MenuScreen.Options);
             });
 
             RefreshOptionsUI();
@@ -4262,17 +6981,38 @@ namespace MM2.UI
                     "   • mm2core.ar, mm2tex.ar, mm2aud.ar, mm2audex.ar (plus any city/vehicle .ar files)\n" +
                     "3. (Optional) Copy Midtown Madness 1 archives (core.ar, ui.ar, audio.ar) or community mod (.ar) packages into 'resources/' to load additional cities and vehicles.\n" +
                     "4. Player profiles and race records are stored in 'resources/players/' and are created automatically on first launch.\n\n\n" +
-                    "<size=28><color=#FFE818>DRIVING & MENU CONTROLS</color></size>\n" +
+                    "<size=28><color=#FFE818>DRIVING & MENU CONTROLS (KEYBOARD — ORIGINAL MM2 DEFAULTS)</color></size>\n" +
                     "<color=#4882EB>────────────────────────────────────────────────────────────────────────────────</color>\n" +
-                    "• Throttle / Brake & Reverse:   Up / Down Arrows  or  W / S\n" +
-                    "• Steer Left / Right:           Left / Right Arrows  or  A / D\n" +
+                    "• Throttle / Brake & Reverse:   Up Arrow / Down Arrow\n" +
+                    "• Steer Left / Right:           Left Arrow / Right Arrow\n" +
                     "• Handbrake:                    Spacebar\n" +
-                    "• Horn / Police Siren:          Enter  or  H\n" +
+                    "• Manual Shift Up / Down:       A  /  Z\n" +
+                    "• Horn / Police Siren:          Enter\n" +
                     "• Headlights Toggle:            L\n" +
-                    "• Cycle Camera View:            C  (Near Chase, Far Chase, Bumper, Pov/Dash)\n" +
+                    "• Cycle Camera View:            C  (Near Chase, Far Chase, Bumper, POV/Dash)\n" +
                     "• Toggle Rear-View Mirror:      Backspace\n" +
                     "• Minimap Toggle / Zoom / Mode: Tab (On/Off)  •  E (Zoom)  •  F (North / Car Heading)\n" +
-                    "• Pause / Return to Menu:       Escape\n\n\n" +
+                    "• Pause / Return to Menu:       Escape\n" +
+                    "• Remap Any Control:            Options → Controller → Customize Controls\n\n\n" +
+                    "<size=28><color=#FFE818>CONTROLLER CONTROLS (OPTIONS → CONTROLLER)</color></size>\n" +
+                    "<color=#4882EB>────────────────────────────────────────────────────────────────────────────────</color>\n" +
+                    "• Accelerate / Brake & Reverse: Right Trigger (RT/R2)  /  Left Trigger (LT/L2)\n" +
+                    "• Steer Left / Right:           Left Stick  or  D-Pad Left / Right\n" +
+                    "• Handbrake:                    A / Cross  or  B / Circle\n" +
+                    "• Manual Shift Up / Down:       RB / R1  /  LB / L1\n" +
+                    "• Horn / Police Siren:          X / Square  or  L3 (Left Stick Press)\n" +
+                    "• Cycle Camera View:            Y / Triangle\n" +
+                    "• Headlights / Mirror Toggle:   D-Pad Up (Headlights)  •  D-Pad Down (Rear-View Mirror)\n" +
+                    "• Minimap Toggle / Zoom:        Select / View (On/Off)  •  R3 (Right Stick Press = Zoom)\n" +
+                    "• Pause / Menus:                Start / Menu (Pause)  •  D-Pad/Stick + A (Select)  •  B (Back)\n\n\n" +
+                    "<size=28><color=#FFE818>RACING WHEEL CONTROLS (OPTIONS → CONTROLLER: RACING WHEEL)</color></size>\n" +
+                    "<color=#4882EB>────────────────────────────────────────────────────────────────────────────────</color>\n" +
+                    "• Steering:                     Wheel Axis (1:1 linear; adjust WHEEL GAIN in Options for 540°–900° wheels)\n" +
+                    "• Accelerate / Brake & Reverse: Gas / Brake Pedals (auto-detects separate, inverted, combined, and trigger pedals)\n" +
+                    "• Paddle Shifters (Manual):     Right Paddle (Shift Up)  /  Left Paddle (Shift Down)\n" +
+                    "• Handbrake:                    Cross / A  •  Circle / B  •  R2  •  or Spacebar\n" +
+                    "• Horn / Camera / Lights:       Square / X (Horn)  •  Triangle / Y (Camera)  •  D-Pad Up (Headlights)  •  D-Pad Down (Mirror)\n" +
+                    "• Minimap & Pause:              Share / Select (Minimap)  •  R3 (Zoom)  •  Options / Start (Menu)  •  Keyboard keys also active\n\n\n" +
                     "<size=28><color=#FFE818>THIRD-PARTY OPEN SOURCE NOTICES</color></size>\n" +
                     "<color=#4882EB>────────────────────────────────────────────────────────────────────────────────</color>\n" +
                     thirdPartyNoticesBody;
@@ -4510,15 +7250,33 @@ namespace MM2.UI
             PopulateAvailableResolutions();
             RefreshOptionsUI();
 
-            if (!silentStatus && txtOptionsBottomHelp != null)
+            if (!silentStatus)
             {
                 string dispLabel = (targetIdx >= 0 && targetIdx < displayLabels.Length)
                     ? displayLabels[targetIdx]
                     : $"Display {targetIdx + 1}";
-                txtOptionsBottomHelp.text = $"Display switched to {dispLabel} (saved to settings.json).";
+                SetVideoOptionsStatus($"Display switched to {dispLabel} (saved to settings.json).");
             }
 
             activeMoveDisplayCoroutine = null;
+        }
+
+        private void SetVideoOptionsStatus(string msg)
+        {
+            if (txtVideoOptionsBottomHelp != null) txtVideoOptionsBottomHelp.text = msg;
+            if (txtOptionsBottomHelp != null) txtOptionsBottomHelp.text = msg;
+        }
+
+        private void SetControllerOptionsStatus(string msg)
+        {
+            if (txtControllerOptionsBottomHelp != null) txtControllerOptionsBottomHelp.text = msg;
+            if (txtOptionsBottomHelp != null) txtOptionsBottomHelp.text = msg;
+        }
+
+        private void SetGameplayOptionsStatus(string msg)
+        {
+            if (txtGameplayOptionsBottomHelp != null) txtGameplayOptionsBottomHelp.text = msg;
+            if (txtOptionsBottomHelp != null) txtOptionsBottomHelp.text = msg;
         }
 
         private void CycleResolution(int dir)
@@ -4537,10 +7295,7 @@ namespace MM2.UI
             Screen.SetResolution(res.x, res.y, MM2GameSession.GetDesiredFullScreenMode());
             MM2GameSession.SaveSettings();
             RefreshOptionsUI();
-            if (txtOptionsBottomHelp != null)
-            {
-                txtOptionsBottomHelp.text = $"Display resolution set to {res.x} x {res.y} (saved to settings.json).";
-            }
+            SetVideoOptionsStatus($"Display resolution set to {res.x} x {res.y} (saved to settings.json).");
         }
 
         private void CycleWindowMode(int dir)
@@ -4558,10 +7313,7 @@ namespace MM2.UI
             Screen.SetResolution(targetW, targetH, mode);
             MM2GameSession.SaveSettings();
             RefreshOptionsUI();
-            if (txtOptionsBottomHelp != null)
-            {
-                txtOptionsBottomHelp.text = $"Window mode set to {windowModeLabels[idxWindowMode]} (saved to settings.json).";
-            }
+            SetVideoOptionsStatus($"Window mode set to {windowModeLabels[idxWindowMode]} (saved to settings.json).");
         }
 
         private void CyclePhysicsEngine(int dir)
@@ -4585,9 +7337,298 @@ namespace MM2.UI
             }
 
             RefreshOptionsUI();
-            if (txtOptionsBottomHelp != null)
+            SetGameplayOptionsStatus($"Physics engine set to {physicsEngineLabels[idxPhysicsEngine]} (saved to settings.json).");
+        }
+
+        private void CycleInputDevice(int dir)
+        {
+            SetInputDeviceIndex((idxInputDevice + dir + inputDeviceLabels.Length) % inputDeviceLabels.Length);
+        }
+
+        private void SetInputDeviceIndex(int idx)
+        {
+            idxInputDevice = Mathf.Clamp(idx, 0, inputDeviceLabels.Length - 1);
+            MM2GameSession.InputDevice = idxInputDevice;
+            MM2GameSession.SaveSettings();
+            if (MM2Input.IsWheelMode)
             {
-                txtOptionsBottomHelp.text = $"Physics engine set to {physicsEngineLabels[idxPhysicsEngine]} (saved to settings.json).";
+                MM2Input.RecalibrateWheel();
+            }
+            if (!MM2Input.IsGamepadOrWheelMode)
+            {
+                SetControllerFocusVisible(false);
+            }
+            RefreshOptionsUI();
+
+            if (MM2Input.IsWheelMode)
+            {
+                string wheelName = MM2Input.GetConnectedWheelName();
+                string layout = MM2Input.GetConnectedWheelLayoutSummary();
+                SetControllerOptionsStatus(!string.IsNullOrEmpty(wheelName)
+                    ? $"Controls set to Racing Wheel ({wheelName} — {layout}, pedals calibrated; saved to settings.json)."
+                    : "Controls set to Racing Wheel (no wheel detected yet; connect a USB racing wheel — saved to settings.json).");
+            }
+            else if (MM2Input.IsControllerMode)
+            {
+                string padName = MM2Input.GetConnectedControllerName();
+                SetControllerOptionsStatus(!string.IsNullOrEmpty(padName)
+                    ? $"Controls set to Controller ({padName} connected — saved to settings.json)."
+                    : "Controls set to Controller (no gamepad detected yet; connect a controller to drive — saved to settings.json).");
+            }
+            else
+            {
+                SetControllerOptionsStatus("Controls set to Keyboard (saved to settings.json).");
+            }
+        }
+
+        private void CycleWheelSensitivity(int dir)
+        {
+            SetWheelSensitivityIndex((idxWheelSensitivity + dir + wheelSensitivityLabels.Length) % wheelSensitivityLabels.Length);
+        }
+
+        private void SetWheelSensitivityIndex(int idx)
+        {
+            idxWheelSensitivity = Mathf.Clamp(idx, 0, wheelSensitivityLabels.Length - 1);
+            MM2GameSession.WheelSensitivity = idxWheelSensitivity;
+            MM2GameSession.SaveSettings();
+            RefreshOptionsUI();
+            SetControllerOptionsStatus($"Racing wheel steering gain set to {wheelSensitivityLabels[idxWheelSensitivity]} (saved to settings.json).");
+        }
+
+        private void AdjustSteeringSensitivity(int delta)
+        {
+            SetSteeringSensitivity(MM2GameSession.SteeringSensitivity + delta);
+        }
+
+        private void SetSteeringSensitivity(int percent)
+        {
+            MM2GameSession.SteeringSensitivity = Mathf.Clamp(percent, 0, 100);
+            MM2GameSession.SaveSettings();
+            RefreshOptionsUI();
+            SetControllerOptionsStatus($"Steering sensitivity set to {MM2GameSession.SteeringSensitivity}% ({MM2Input.GetSteeringSensitivityMultiplier():0.00}x — saved to settings.json).");
+        }
+
+        private void AdjustControllerDeadZone(int delta)
+        {
+            SetControllerDeadZone(MM2GameSession.ControllerDeadZone + delta);
+        }
+
+        private void SetControllerDeadZone(int percent)
+        {
+            MM2GameSession.ControllerDeadZone = Mathf.Clamp(percent, 0, 100);
+            MM2GameSession.SaveSettings();
+            RefreshOptionsUI();
+            SetControllerOptionsStatus($"Controller dead zone set to {MM2GameSession.ControllerDeadZone}% (saved to settings.json).");
+        }
+
+        private void ResetControllerDefaults()
+        {
+            MM2GameSession.SteeringSensitivity = 50;
+            MM2GameSession.ControllerDeadZone = 20;
+            MM2GameSession.WheelSensitivity = 0;
+            MM2Input.ResetBindingsToDefault(MM2GameSession.InputDevice);
+            MM2GameSession.SaveSettings();
+            if (MM2Input.IsWheelMode)
+            {
+                MM2Input.RecalibrateWheel();
+            }
+            RefreshOptionsUI();
+            RefreshCustomizeControlsUI();
+            SetControllerOptionsStatus($"Reset sensitivity (50%), dead zone (20%), wheel gain (1:1), and {inputDeviceLabels[idxInputDevice]} bindings to defaults.");
+        }
+
+        private void SetCustomizeControlsStatus(string message)
+        {
+            if (txtCustomizeControlsBottomHelp != null && !string.IsNullOrEmpty(message))
+            {
+                txtCustomizeControlsBottomHelp.text = message;
+            }
+        }
+
+        private void CycleCustomizeDevice(int delta)
+        {
+            int next = (customizeDeviceMode + delta + inputDeviceLabels.Length) % inputDeviceLabels.Length;
+            SetCustomizeDeviceIndex(next);
+        }
+
+        private void SetCustomizeDeviceIndex(int newIdx)
+        {
+            CancelRebindListening();
+            customizeDeviceMode = Mathf.Clamp(newIdx, 0, inputDeviceLabels.Length - 1);
+            RefreshCustomizeControlsUI();
+            SetCustomizeControlsStatus($"Showing {inputDeviceLabels[customizeDeviceMode]} bindings. Click any row to remap it.");
+        }
+
+        private void OnCustomizeRowClicked(MM2ControlAction action)
+        {
+            if (isListeningForRebind && listeningRebindAction == action)
+            {
+                CancelRebindListening("Rebinding cancelled.");
+                return;
+            }
+            StartRebindListening(action);
+        }
+
+        private void OnCustomizeRowClearClicked(MM2ControlAction action)
+        {
+            CancelRebindListening();
+            MM2Input.SetBinding(customizeDeviceMode, action, "");
+            MM2GameSession.SaveSettings();
+            RefreshCustomizeControlsUI();
+            RefreshOptionsUI();
+            SetCustomizeControlsStatus($"Cleared {MM2Input.GetActionDisplayName(action)} binding for {inputDeviceLabels[customizeDeviceMode]} (saved to settings.json).");
+        }
+
+        private void StartRebindListening(MM2ControlAction action)
+        {
+            if (customizeDeviceMode == 1 && !MM2Input.HasConnectedController)
+            {
+                SetCustomizeControlsStatus("No controller detected. Connect a gamepad first to capture a controller binding.");
+                return;
+            }
+            if (customizeDeviceMode == 2 && !MM2Input.HasConnectedWheel)
+            {
+                SetCustomizeControlsStatus("No racing wheel detected. Connect your wheel first to capture a wheel binding.");
+                return;
+            }
+
+            isListeningForRebind = true;
+            listeningRebindAction = action;
+            rebindStartFrame = Time.frameCount;
+            rebindBaselines = MM2Input.CaptureRebindBaselines(customizeDeviceMode);
+            RefreshCustomizeControlsUI();
+
+            string promptDevice = customizeDeviceMode == 0
+                ? "key"
+                : (customizeDeviceMode == 1 ? "controller button, trigger, or stick direction" : "wheel button, paddle, pedal, or steering direction");
+            SetCustomizeControlsStatus($"Listening for {MM2Input.GetActionDisplayName(action)}: press a {promptDevice}... (Esc to cancel)");
+        }
+
+        private void CancelRebindListening(string statusMessage = null)
+        {
+            bool wasListening = isListeningForRebind;
+            isListeningForRebind = false;
+            rebindBaselines = null;
+            if (wasListening)
+            {
+                RefreshCustomizeControlsUI();
+                if (!string.IsNullOrEmpty(statusMessage))
+                {
+                    SetCustomizeControlsStatus(statusMessage);
+                }
+            }
+        }
+
+        private void UpdateControlRebindListening()
+        {
+            if (!isListeningForRebind) return;
+            if (currentScreen != MenuScreen.OptionsCustomizeControls)
+            {
+                CancelRebindListening();
+                return;
+            }
+
+            // Wait 2 frames so the mouse click or controller A button that started listening is not captured
+            if (Time.frameCount <= rebindStartFrame + 1) return;
+
+            if (MM2Input.TryCaptureRebind(customizeDeviceMode, listeningRebindAction, rebindBaselines, out string capturedToken, out bool cancelled))
+            {
+                MM2ControlAction boundAction = listeningRebindAction;
+                isListeningForRebind = false;
+                rebindBaselines = null;
+
+                // Check if another action currently shares this exact token on this device
+                string sharedWith = null;
+                var actions = MM2Input.AllActions;
+                for (int i = 0; i < actions.Length; i++)
+                {
+                    MM2ControlAction other = actions[i];
+                    if (other == boundAction) continue;
+                    if (string.Equals(MM2Input.GetBinding(customizeDeviceMode, other), capturedToken, StringComparison.OrdinalIgnoreCase))
+                    {
+                        sharedWith = MM2Input.GetActionDisplayName(other);
+                        break;
+                    }
+                }
+
+                MM2Input.SetBinding(customizeDeviceMode, boundAction, capturedToken);
+                MM2GameSession.SaveSettings();
+                RefreshCustomizeControlsUI();
+                RefreshOptionsUI();
+
+                string label = MM2Input.FormatBindingLabel(customizeDeviceMode, capturedToken);
+                string note = !string.IsNullOrEmpty(sharedWith) ? $" (also bound to {sharedWith})" : "";
+                SetCustomizeControlsStatus($"Bound {MM2Input.GetActionDisplayName(boundAction)} → {label}{note} (saved to settings.json).");
+            }
+            else if (cancelled)
+            {
+                CancelRebindListening("Rebinding cancelled.");
+            }
+        }
+
+        private void RefreshCustomizeControlsUI()
+        {
+            customizeDeviceMode = Mathf.Clamp(customizeDeviceMode, 0, inputDeviceLabels.Length - 1);
+            if (txtCustomizeDeviceValue != null)
+            {
+                txtCustomizeDeviceValue.text = inputDeviceLabels[customizeDeviceMode];
+            }
+
+            if (txtCustomizeDeviceStatus != null)
+            {
+                if (customizeDeviceMode == 0)
+                {
+                    txtCustomizeDeviceStatus.text = "Device Status: Keyboard ready";
+                }
+                else if (customizeDeviceMode == 1)
+                {
+                    string gName = MM2Input.GetConnectedControllerName();
+                    txtCustomizeDeviceStatus.text = !string.IsNullOrEmpty(gName)
+                        ? $"Detected: {gName}"
+                        : "Status: No controller detected";
+                }
+                else
+                {
+                    string wName = MM2Input.GetConnectedWheelName();
+                    string wLayout = MM2Input.GetConnectedWheelLayoutSummary();
+                    txtCustomizeDeviceStatus.text = !string.IsNullOrEmpty(wName)
+                        ? $"Detected: {wName} ({wLayout})"
+                        : "Status: No racing wheel detected";
+                }
+            }
+
+            if (customizeRowBindingTexts == null) return;
+            var actions = MM2Input.AllActions;
+            Color32 yellowVal = new Color32(255, 240, 20, 255);
+            Color32 listeningTextColor = new Color32(255, 110, 60, 255);
+            Color32 unboundTextColor = new Color32(145, 155, 175, 255);
+
+            for (int i = 0; i < actions.Length && i < customizeRowBindingTexts.Length; i++)
+            {
+                Text txt = customizeRowBindingTexts[i];
+                if (txt == null) continue;
+
+                MM2ControlAction act = actions[i];
+                bool activeListen = isListeningForRebind && listeningRebindAction == act;
+
+                if (activeListen)
+                {
+                    txt.text = "[ PRESS INPUT... ]";
+                    txt.color = listeningTextColor;
+                }
+                else
+                {
+                    string tok = MM2Input.GetBinding(customizeDeviceMode, act);
+                    txt.text = MM2Input.FormatBindingLabel(customizeDeviceMode, tok);
+                    txt.color = string.IsNullOrEmpty(tok) ? unboundTextColor : yellowVal;
+                }
+
+                if (customizeRowBindingBgs != null && i < customizeRowBindingBgs.Length && customizeRowBindingBgs[i] != null)
+                {
+                    customizeRowBindingBgs[i].color = activeListen
+                        ? new Color32(255, 185, 120, 255)
+                        : Color.white;
+                }
             }
         }
 
@@ -4604,12 +7645,9 @@ namespace MM2.UI
                 CleanupLiveMenuBackground();
             }
             RefreshOptionsUI();
-            if (txtOptionsBottomHelp != null)
-            {
-                txtOptionsBottomHelp.text = MM2GameSession.EnableLiveMenuBackground
-                    ? "Live 3D San Francisco menu background enabled (saved to settings.json)."
-                    : "Live 3D menu background disabled (saved to settings.json).";
-            }
+            SetVideoOptionsStatus(MM2GameSession.EnableLiveMenuBackground
+                ? "Live 3D San Francisco menu background enabled (saved to settings.json)."
+                : "Live 3D menu background disabled (saved to settings.json).");
         }
 
         private void ToggleFpsCounter()
@@ -4617,12 +7655,9 @@ namespace MM2.UI
             MM2GameSession.ShowFpsCounter = !MM2GameSession.ShowFpsCounter;
             MM2GameSession.SaveSettings();
             RefreshOptionsUI();
-            if (txtOptionsBottomHelp != null)
-            {
-                txtOptionsBottomHelp.text = MM2GameSession.ShowFpsCounter
-                    ? "FPS counter enabled (saved to settings.json)."
-                    : "FPS counter disabled (saved to settings.json).";
-            }
+            SetVideoOptionsStatus(MM2GameSession.ShowFpsCounter
+                ? "FPS counter enabled (saved to settings.json)."
+                : "FPS counter disabled (saved to settings.json).");
         }
 
         private void ToggleDebugMode()
@@ -4630,12 +7665,9 @@ namespace MM2.UI
             MM2GameSession.EnableDebugMode = !MM2GameSession.EnableDebugMode;
             MM2GameSession.SaveSettings();
             RefreshOptionsUI();
-            if (txtOptionsBottomHelp != null)
-            {
-                txtOptionsBottomHelp.text = MM2GameSession.EnableDebugMode
-                    ? "Debug mode enabled: Crash Course distance and damage overlays active (saved to settings.json)."
-                    : "Debug mode disabled (saved to settings.json).";
-            }
+            SetGameplayOptionsStatus(MM2GameSession.EnableDebugMode
+                ? "Debug mode enabled: Crash Course distance and damage overlays active (saved to settings.json)."
+                : "Debug mode disabled (saved to settings.json).");
         }
 
         private void ToggleVehicleReflections()
@@ -4648,12 +7680,27 @@ namespace MM2.UI
             }
             RebuildTurntableCarModel();
             RefreshOptionsUI();
-            if (txtOptionsBottomHelp != null)
+            SetVideoOptionsStatus(MM2GameSession.EnableVehicleReflections
+                ? "Glossy vehicle reflections enabled (saved to settings.json)."
+                : "Glossy vehicle reflections disabled (saved to settings.json).");
+        }
+
+        private void CycleRoomVisibility(int dir)
+        {
+            SetRoomVisibilityIndex((idxRoomVisibility + dir + roomVisibilityLabels.Length) % roomVisibilityLabels.Length);
+        }
+
+        private void SetRoomVisibilityIndex(int idx)
+        {
+            idxRoomVisibility = Mathf.Clamp(idx, 0, roomVisibilityLabels.Length - 1);
+            MM2GameSession.RoomVisibilityMode = idxRoomVisibility;
+            MM2GameSession.SaveSettings();
+            if (MM2RoomVisibilityManager.ActiveInstance != null)
             {
-                txtOptionsBottomHelp.text = MM2GameSession.EnableVehicleReflections
-                    ? "Glossy vehicle reflections enabled (saved to settings.json)."
-                    : "Glossy vehicle reflections disabled (saved to settings.json).";
+                MM2RoomVisibilityManager.ActiveInstance.ForceRefresh();
             }
+            RefreshOptionsUI();
+            SetVideoOptionsStatus($"Culling depth set to {roomVisibilityLabels[idxRoomVisibility]} (saved to settings.json).");
         }
 
         private void RefreshOptionsUI()
@@ -4673,10 +7720,44 @@ namespace MM2.UI
                 txtWindowModeValue.text = windowModeLabels[idxWindowMode];
             }
 
+            idxRoomVisibility = Mathf.Clamp(MM2GameSession.RoomVisibilityMode, 0, roomVisibilityLabels.Length - 1);
+            if (txtRoomVisibilityValue != null && idxRoomVisibility >= 0 && idxRoomVisibility < roomVisibilityLabels.Length)
+            {
+                txtRoomVisibilityValue.text = roomVisibilityLabels[idxRoomVisibility];
+            }
+
             idxPhysicsEngine = Mathf.Clamp(MM2GameSession.PhysicsEngine, 0, physicsEngineLabels.Length - 1);
             if (txtPhysicsEngineValue != null && idxPhysicsEngine >= 0 && idxPhysicsEngine < physicsEngineLabels.Length)
             {
                 txtPhysicsEngineValue.text = physicsEngineLabels[idxPhysicsEngine];
+            }
+
+            idxInputDevice = Mathf.Clamp(MM2GameSession.InputDevice, 0, inputDeviceLabels.Length - 1);
+            if (txtInputDeviceValue != null && idxInputDevice >= 0 && idxInputDevice < inputDeviceLabels.Length)
+            {
+                txtInputDeviceValue.text = inputDeviceLabels[idxInputDevice];
+            }
+
+            idxWheelSensitivity = Mathf.Clamp(MM2GameSession.WheelSensitivity, 0, wheelSensitivityLabels.Length - 1);
+            if (txtWheelSensitivityValue != null && idxWheelSensitivity >= 0 && idxWheelSensitivity < wheelSensitivityLabels.Length)
+            {
+                txtWheelSensitivityValue.text = wheelSensitivityLabels[idxWheelSensitivity];
+            }
+            if (rowWheelSensitivity != null)
+            {
+                rowWheelSensitivity.SetActive(MM2Input.IsWheelMode);
+            }
+            if (btnWheelCalibrateObj != null)
+            {
+                btnWheelCalibrateObj.SetActive(MM2Input.IsWheelMode);
+            }
+            if (barSteerSensitivityFill != null)
+            {
+                UpdateDensityBarFill(barSteerSensitivityFill, MM2GameSession.SteeringSensitivity);
+            }
+            if (barDeadZoneFill != null)
+            {
+                UpdateDensityBarFill(barDeadZoneFill, MM2GameSession.ControllerDeadZone);
             }
 
             bool liveOn = MM2GameSession.EnableLiveMenuBackground;
@@ -4703,6 +7784,84 @@ namespace MM2.UI
             if (imgVehicleReflectionsCheckboxBox != null)
             {
                 imgVehicleReflectionsCheckboxBox.sprite = MM2GameSession.EnableVehicleReflections ? spCheckboxCheckedGreen : spCheckboxUnchecked;
+            }
+
+            if (txtOptionsHubSummary != null)
+            {
+                string dispText = (idxDisplay >= 0 && idxDisplay < displayLabels.Length) ? displayLabels[idxDisplay] : "Display 1";
+                string resText = (idxResolution >= 0 && idxResolution < resolutionLabels.Length) ? resolutionLabels[idxResolution] : $"{Screen.width} x {Screen.height}";
+                string winText = (idxWindowMode >= 0 && idxWindowMode < windowModeLabels.Length) ? windowModeLabels[idxWindowMode] : "Fullscreen";
+                string ctrlText = inputDeviceLabels[idxInputDevice];
+                if (MM2Input.IsWheelMode)
+                {
+                    string wName = MM2Input.GetConnectedWheelName();
+                    ctrlText += !string.IsNullOrEmpty(wName) ? $" ({wName})" : " (No wheel detected)";
+                }
+                else if (MM2Input.IsControllerMode)
+                {
+                    string gName = MM2Input.GetConnectedControllerName();
+                    ctrlText += !string.IsNullOrEmpty(gName) ? $" ({gName})" : " (No gamepad detected)";
+                }
+
+                string physText = physicsEngineLabels[idxPhysicsEngine];
+                string visText = roomVisibilityLabels[idxRoomVisibility];
+
+                txtOptionsHubSummary.text =
+                    $"VIDEO OPTIONS\n" +
+                    $"• Display: {dispText}\n" +
+                    $"• Resolution: {resText} ({winText})\n" +
+                    $"• Culling Depth: {visText}\n" +
+                    $"• Reflections: {(MM2GameSession.EnableVehicleReflections ? "On" : "Off")}   •   Live UI: {(MM2GameSession.EnableLiveMenuBackground ? "On" : "Off")}   •   FPS: {(MM2GameSession.ShowFpsCounter ? "On" : "Off")}\n\n" +
+                    $"CONTROLLER OPTIONS\n" +
+                    $"• Device: {ctrlText}\n" +
+                    $"• Sensitivity: {MM2GameSession.SteeringSensitivity}%   •   Dead Zone: {MM2GameSession.ControllerDeadZone}%\n\n" +
+                    $"GAMEPLAY OPTIONS\n" +
+                    $"• Physics: {physText}\n" +
+                    $"• Debug Mode: {(MM2GameSession.EnableDebugMode ? "On" : "Off")}";
+            }
+
+            if (txtControllerBindingsBody != null)
+            {
+                int activeDev = idxInputDevice;
+                string B(MM2ControlAction act) => MM2Input.FormatBindingLabel(activeDev, MM2Input.GetBinding(activeDev, act));
+
+                string headerLine;
+                string footerLine;
+                if (MM2Input.IsWheelMode)
+                {
+                    string wName = MM2Input.GetConnectedWheelName();
+                    string wLayout = MM2Input.GetConnectedWheelLayoutSummary();
+                    headerLine = !string.IsNullOrEmpty(wName)
+                        ? $"Detected: {wName} ({wLayout})"
+                        : "Status: No USB racing wheel currently detected";
+                    footerLine = "\n\nTip: Click CUSTOMIZE CONTROLS to remap pedals/buttons, or CALIBRATE PEDALS with feet off.";
+                }
+                else if (MM2Input.IsControllerMode)
+                {
+                    string gName = MM2Input.GetConnectedControllerName();
+                    headerLine = !string.IsNullOrEmpty(gName)
+                        ? $"Detected: {gName}"
+                        : "Status: No gamepad currently detected";
+                    footerLine = "\n• Menu Nav:  D-Pad / Stick + A (Select)  •  B (Back)\n\nClick CUSTOMIZE CONTROLS to remap any input.";
+                }
+                else
+                {
+                    headerLine = "Active Device: Keyboard";
+                    footerLine = "\n\nClick CUSTOMIZE CONTROLS to remap any key.";
+                }
+
+                txtControllerBindingsBody.text =
+                    $"{headerLine}\n\n" +
+                    $"• Accelerate / Brake:  {B(MM2ControlAction.Accelerate)}  /  {B(MM2ControlAction.BrakeReverse)}\n" +
+                    $"• Steer Left / Right:  {B(MM2ControlAction.SteerLeft)}  /  {B(MM2ControlAction.SteerRight)}\n" +
+                    $"• Handbrake:  {B(MM2ControlAction.Handbrake)}\n" +
+                    $"• Shift Up / Down:  {B(MM2ControlAction.ShiftUp)}  /  {B(MM2ControlAction.ShiftDown)}\n" +
+                    $"• Horn / Siren:  {B(MM2ControlAction.HornSiren)}\n" +
+                    $"• Camera View:  {B(MM2ControlAction.CameraView)}\n" +
+                    $"• Headlights / Mirror:  {B(MM2ControlAction.Headlights)}  /  {B(MM2ControlAction.RearViewMirror)}\n" +
+                    $"• Minimap:  {B(MM2ControlAction.MinimapToggle)} (Toggle)  •  {B(MM2ControlAction.MinimapZoom)} (Zoom)  •  {B(MM2ControlAction.MinimapMode)} (Mode)\n" +
+                    $"• Pause / Menu:  {B(MM2ControlAction.PauseMenu)}" +
+                    footerLine;
             }
         }
 
@@ -6214,6 +9373,7 @@ namespace MM2.UI
         // =====================================================================
         public void ShowScreen(MenuScreen screen)
         {
+            CancelRebindListening();
             CloseActiveDropdown();
             CloseActiveModal();
             if (screen != MenuScreen.SelectVehicle)
@@ -6229,6 +9389,10 @@ namespace MM2.UI
             if (panelCrashCourseIntro != null) panelCrashCourseIntro.SetActive(screen == MenuScreen.CrashCourseIntro);
             if (panelCrashCourseHub != null) panelCrashCourseHub.SetActive(screen == MenuScreen.CrashCourseHub);
             if (panelOptions != null) panelOptions.SetActive(screen == MenuScreen.Options);
+            if (panelOptionsVideo != null) panelOptionsVideo.SetActive(screen == MenuScreen.OptionsVideo);
+            if (panelOptionsController != null) panelOptionsController.SetActive(screen == MenuScreen.OptionsController);
+            if (panelOptionsGameplay != null) panelOptionsGameplay.SetActive(screen == MenuScreen.OptionsGameplay);
+            if (panelOptionsCustomizeControls != null) panelOptionsCustomizeControls.SetActive(screen == MenuScreen.OptionsCustomizeControls);
             if (panelHelp != null) panelHelp.SetActive(screen == MenuScreen.Help);
 
             // Only enable the 3D Vehicle Turntable camera & rig when on the Select Vehicle screen
@@ -6240,7 +9404,7 @@ namespace MM2.UI
                 screen == MenuScreen.MainMenu ||
                 screen == MenuScreen.CrashCourseIntro ||
                 screen == MenuScreen.CrashCourseHub ||
-                screen == MenuScreen.Options;
+                IsOptionsScreen(screen);
             leftFullOrangeDecor.SetActive(useFullOrangeLeft);
             leftSplitRacesDecor.SetActive(screen == MenuScreen.Races);
             if (dividerMidVert != null) dividerMidVert.SetActive(screen != MenuScreen.EventResults && screen != MenuScreen.Help);
@@ -6286,11 +9450,39 @@ namespace MM2.UI
                 RefreshCrashCourseHubUI();
                 PlayMenuSfx("UIraces");
             }
-            else if (screen == MenuScreen.Options)
+            else if (IsOptionsScreen(screen))
             {
-                txtHeaderTitle.text = "OPTIONS";
-                PopulateAvailableDisplays();
-                PopulateAvailableResolutions();
+                if (screen == MenuScreen.OptionsVideo)
+                {
+                    txtHeaderTitle.text = "VIDEO OPTIONS";
+                    PopulateAvailableDisplays();
+                    PopulateAvailableResolutions();
+                }
+                else if (screen == MenuScreen.OptionsController)
+                {
+                    txtHeaderTitle.text = "CONTROL OPTIONS";
+                }
+                else if (screen == MenuScreen.OptionsCustomizeControls)
+                {
+                    txtHeaderTitle.text = "CUSTOMIZE CONTROLS";
+                    customizeDeviceMode = Mathf.Clamp(MM2GameSession.InputDevice, 0, inputDeviceLabels.Length - 1);
+                    if (customizeControlsScrollRect != null)
+                    {
+                        customizeControlsScrollRect.verticalNormalizedPosition = 1f;
+                    }
+                    RefreshCustomizeControlsUI();
+                    SetCustomizeControlsStatus("Click any binding on the right to remap it, or click CLR to unbind.");
+                }
+                else if (screen == MenuScreen.OptionsGameplay)
+                {
+                    txtHeaderTitle.text = "GAMEPLAY OPTIONS";
+                }
+                else
+                {
+                    txtHeaderTitle.text = "OPTIONS";
+                    PopulateAvailableDisplays();
+                    PopulateAvailableResolutions();
+                }
                 RefreshOptionsUI();
                 PlayMenuSfx("UIoptions");
             }
@@ -7915,20 +11107,13 @@ namespace MM2.UI
     }
 
     /// <summary>
-    /// Allows pressing ESC while driving on the map to return to the Midtown Madness 2 Menus.
+    /// Allows pressing ESC (or Start/Menu on controller) while driving on the map to return to the Midtown Madness 2 Menus.
     /// </summary>
     public class MM2InGameMenuReturn : MonoBehaviour
     {
         private void Update()
         {
-            bool escPressed = false;
-#if ENABLE_INPUT_SYSTEM
-            var kb = UnityEngine.InputSystem.Keyboard.current;
-            if (kb != null && kb.escapeKey.wasPressedThisFrame) escPressed = true;
-#else
-            if (Input.GetKeyDown(KeyCode.Escape)) escPressed = true;
-#endif
-            if (escPressed && FindFirstObjectByType<MM2MenuController>() == null)
+            if (MM2Input.WasPauseMenuPressedThisFrame() && FindFirstObjectByType<MM2MenuController>() == null)
             {
                 GameObject menuGo = new GameObject("MM2_MenuSystem");
                 var ctrl = menuGo.AddComponent<MM2MenuController>();

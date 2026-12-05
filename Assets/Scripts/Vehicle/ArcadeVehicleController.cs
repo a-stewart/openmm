@@ -424,6 +424,7 @@ namespace MM2.Vehicle
             var stepInput = new VehiclePhysicsInput
             {
                 RawSteer = rawSteerInput,
+                IsAnalogWheel = MM2.UI.MM2Input.IsWheelMode && MM2.UI.MM2Input.HasConnectedWheel,
                 Throttle = currentThrottle,
                 RawThrottle = rawThrottleInput,
                 Handbrake = isHandbrakeActive,
@@ -468,51 +469,13 @@ namespace MM2.Vehicle
 
         private void ReadInput()
         {
-            float steer = 0f;
-            float throttle = 0f;
-            bool handbrake = false;
-
-#if ENABLE_INPUT_SYSTEM
-            var kb = Keyboard.current;
-            if (kb != null)
-            {
-                if (kb.wKey.isPressed || kb.upArrowKey.isPressed) throttle += 1f;
-                if (kb.sKey.isPressed || kb.downArrowKey.isPressed) throttle -= 1f;
-                if (kb.aKey.isPressed || kb.leftArrowKey.isPressed) steer -= 1f;
-                if (kb.dKey.isPressed || kb.rightArrowKey.isPressed) steer += 1f;
-                if (kb.spaceKey.isPressed) handbrake = true;
-                if (!IsInputLocked && (VehicleDamage == null || !VehicleDamage.IsTotaled))
-                {
-                    if (kb.lKey.wasPressedThisFrame) SetHeadlights(!headlightsOn);
-                    if (kb.leftShiftKey.wasPressedThisFrame || kb.rightShiftKey.wasPressedThisFrame) pendingShiftUp = true;
-                    if (kb.qKey.wasPressedThisFrame || kb.leftCtrlKey.wasPressedThisFrame || kb.rightCtrlKey.wasPressedThisFrame) pendingShiftDown = true;
-                }
-            }
-
-            var gp = Gamepad.current;
-            if (gp != null)
-            {
-                float stickX = gp.leftStick.x.ReadValue();
-                if (Mathf.Abs(stickX) > 0.08f) steer = stickX;
-
-                float rTrigger = gp.rightTrigger.ReadValue();
-                float lTrigger = gp.leftTrigger.ReadValue();
-                throttle += (rTrigger - lTrigger);
-
-                if (gp.buttonSouth.isPressed || gp.rightShoulder.isPressed)
-                    handbrake = true;
-            }
-#else
-            steer = Input.GetAxis("Horizontal");
-            throttle = Input.GetAxis("Vertical");
-            handbrake = Input.GetKey(KeyCode.Space);
+            MM2.UI.MM2Input.ReadDrivingControls(out float steer, out float throttle, out bool handbrake);
             if (!IsInputLocked && (VehicleDamage == null || !VehicleDamage.IsTotaled))
             {
-                if (Input.GetKeyDown(KeyCode.L)) SetHeadlights(!headlightsOn);
-                if (Input.GetKeyDown(KeyCode.LeftShift) || Input.GetKeyDown(KeyCode.RightShift)) pendingShiftUp = true;
-                if (Input.GetKeyDown(KeyCode.Q) || Input.GetKeyDown(KeyCode.LeftControl) || Input.GetKeyDown(KeyCode.RightControl)) pendingShiftDown = true;
+                if (MM2.UI.MM2Input.WasHeadlightsTogglePressedThisFrame()) SetHeadlights(!headlightsOn);
+                if (MM2.UI.MM2Input.WasShiftUpPressedThisFrame()) pendingShiftUp = true;
+                if (MM2.UI.MM2Input.WasShiftDownPressedThisFrame()) pendingShiftDown = true;
             }
-#endif
 
             rawThrottleInput = Mathf.Clamp(throttle, -1f, 1f);
 

@@ -2547,6 +2547,12 @@ namespace MM2.Archive
             int nRooms = (int)BitConverter.ToUInt32(psdlBytes, off) - 1;
             off += 8;
 
+            byte[] cpvsBytes = MM2ArchiveSystem.ReadFileBytes($"city/{spec.MapName}.cpvs");
+            bool useRoomVisibility = nRooms > 0 &&
+                cpvsBytes != null && cpvsBytes.Length >= 12 &&
+                cpvsBytes[0] == (byte)'P' && cpvsBytes[1] == (byte)'V' &&
+                cpvsBytes[2] == (byte)'S' && cpvsBytes[3] == (byte)'0';
+
             const int GridN = 4;
             var chunks = new RuntimeDistrictChunk[GridN, GridN];
             for (int gx = 0; gx < GridN; gx++)
@@ -2554,6 +2560,20 @@ namespace MM2.Archive
                 for (int gz = 0; gz < GridN; gz++)
                 {
                     chunks[gx, gz] = new RuntimeDistrictChunk();
+                }
+            }
+
+            RuntimeDistrictChunk[] roomChunks = null;
+            MM2RoomVisibilityManager.RoomBuildData[] roomBuildData = null;
+            RuntimeDistrictChunk landmarksChunk = null;
+            if (useRoomVisibility)
+            {
+                roomChunks = new RuntimeDistrictChunk[nRooms];
+                roomBuildData = new MM2RoomVisibilityManager.RoomBuildData[nRooms];
+                landmarksChunk = new RuntimeDistrictChunk();
+                for (int r = 0; r < nRooms; r++)
+                {
+                    roomChunks[r] = new RuntimeDistrictChunk();
                 }
             }
 
@@ -2589,6 +2609,7 @@ namespace MM2.Archive
 
             var roomRoadElements = new List<PsdlElement>[Math.Max(0, nRooms)];
             var crosswalkElements = new List<PsdlElement>(768);
+            var portalNeighborScratch = new List<int>(16);
 
             // Expand PSDL rooms
             for (int rIdx = 0; rIdx < nRooms && off + 8 <= psdlBytes.Length; rIdx++)
@@ -2597,23 +2618,71 @@ namespace MM2.Archive
                 uint attrWords = BitConverter.ToUInt32(psdlBytes, off + 4);
                 off += 8;
 
-                float sumX = 0f, sumZ = 0f;
+                float sumX = 0f, sumY = 0f, sumZ = 0f;
+                float rMinX = float.MaxValue, rMaxX = float.MinValue;
+                float rMinY = float.MaxValue, rMaxY = float.MinValue;
+                float rMinZ = float.MaxValue, rMaxZ = float.MinValue;
                 var perim = new List<Vector3>((int)nPerim);
+                portalNeighborScratch.Clear();
+
                 for (uint p = 0; p < nPerim && off + 4 <= psdlBytes.Length; p++)
                 {
                     ushort vIdx = BitConverter.ToUInt16(psdlBytes, off);
+                    ushort nbrRoomId = BitConverter.ToUInt16(psdlBytes, off + 2);
                     off += 4;
                     if (vIdx < verts.Length)
                     {
-                        perim.Add(verts[vIdx]);
-                        sumX += -verts[vIdx].x;
-                        sumZ += verts[vIdx].z;
+                        Vector3 rawV = verts[vIdx];
+                        perim.Add(rawV);
+                        float ux = -rawV.x;
+                        float uy = rawV.y;
+                        float uz = rawV.z;
+                        sumX += ux;
+                        sumY += uy;
+                        sumZ += uz;
+                        if (ux < rMinX) rMinX = ux;
+                        if (ux > rMaxX) rMaxX = ux;
+                        if (uy < rMinY) rMinY = uy;
+                        if (uy > rMaxY) rMaxY = uy;
+                        if (uz < rMinZ) rMinZ = uz;
+                        if (uz > rMaxZ) rMaxZ = uz;
+                    }
+                    if (useRoomVisibility && nbrRoomId >= 1 && nbrRoomId <= nRooms)
+                    {
+                        int nbIdx = nbrRoomId - 1;
+                        if (nbIdx != rIdx && !portalNeighborScratch.Contains(nbIdx))
+                        {
+                            portalNeighborScratch.Add(nbIdx);
+                        }
                     }
                 }
 
                 float roomCx = perim.Count > 0 ? sumX / perim.Count : 0f;
+                float roomCy = perim.Count > 0 ? sumY / perim.Count : 0f;
                 float roomCz = perim.Count > 0 ? sumZ / perim.Count : 0f;
-                RuntimeDistrictChunk roomChunk = GetChunk(roomCx, roomCz);
+
+                if (useRoomVisibility)
+                {
+                    Vector2[] perimXZ = new Vector2[perim.Count];
+                    for (int p = 0; p < perim.Count; p++)
+                    {
+                        perimXZ[p] = new Vector2(-perim[p].x, perim[p].z);
+                    }
+                    roomBuildData[rIdx] = new MM2RoomVisibilityManager.RoomBuildData
+                    {
+                        PerimeterXZ = perimXZ,
+                        PortalNeighborIndices = portalNeighborScratch.Count > 0 ? portalNeighborScratch.ToArray() : null,
+                        MinX = perim.Count > 0 ? rMinX : roomCx,
+                        MaxX = perim.Count > 0 ? rMaxX : roomCx,
+                        MinZ = perim.Count > 0 ? rMinZ : roomCz,
+                        MaxZ = perim.Count > 0 ? rMaxZ : roomCz,
+                        MinY = perim.Count > 0 ? rMinY : roomCy,
+                        MaxY = perim.Count > 0 ? rMaxY : roomCy,
+                        Center = new Vector3(roomCx, roomCy, roomCz)
+                    };
+                }
+
+                RuntimeDistrictChunk roomChunk = useRoomVisibility ? roomChunks[rIdx] : GetChunk(roomCx, roomCz);
 
                 int attrEnd = Math.Min(psdlBytes.Length, off + (int)attrWords * 2);
                 int curTexId = 0;
@@ -2892,16 +2961,35 @@ namespace MM2.Archive
             GameObject bangersRoot = new GameObject($"{spec.MapName}_Bangers");
             bangersRoot.transform.SetParent(cityRoot.transform, false);
 
+            // Route .inst entries into their authored PSDL room (or always-visible landmarks chunk for giant skyline icons)
+            Func<int, string, MM2RuntimePkgLoader.ParsedPkg, float, float, RuntimeDistrictChunk> getInstChunk = null;
+            if (useRoomVisibility)
+            {
+                getInstChunk = (roomId, pkgName, tmpl, ux, uz) =>
+                {
+                    if (IsAlwaysVisibleSkylineLandmark(pkgName, tmpl))
+                    {
+                        return landmarksChunk;
+                    }
+                    if (roomId >= 1 && roomId <= nRooms)
+                    {
+                        return roomChunks[roomId - 1];
+                    }
+                    return landmarksChunk;
+                };
+            }
+
             // Expand .inst files and props.pathset (landmarks, bridges, buildings, props, and child xrefs)
-            ExpandInstFile($"city/{spec.MapName}.inst", GetChunk, bangersRoot.transform);
-            ExpandInstFile($"city/{spec.MapName}_ai.inst", GetChunk, bangersRoot.transform);
-            ExpandPropsPathset($"city/{spec.MapName}/props.pathset", GetChunk, bangersRoot.transform);
+            ExpandInstFile($"city/{spec.MapName}.inst", GetChunk, bangersRoot.transform, getInstChunk);
+            ExpandInstFile($"city/{spec.MapName}_ai.inst", GetChunk, bangersRoot.transform, getInstChunk);
+            ExpandPropsPathset($"city/{spec.MapName}/props.pathset", useRoomVisibility ? (Func<float, float, RuntimeDistrictChunk>)((_, __) => landmarksChunk) : GetChunk, bangersRoot.transform);
 
             // Spawn procedural sidewalk Bangers (streetlamps, parking meters, mailboxes, trash cans, phone booths, trees, traffic lights)
             SpawnProceduralSidewalkProps(spec.MapName, roomRoadElements, crosswalkElements, roomPropRules, bangersRoot.transform);
 
-            // Instantiate Unity MeshRenderers and MeshColliders per district chunk
-            Shader urpLit = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+            // Instantiate Unity MeshRenderers and MeshColliders
+            Shader urpLit = Shader.Find("Universal Render Pipeline/Lit");
+            if (urpLit == null) urpLit = Shader.Find("Standard");
             var cityMatCache = new Dictionary<string, Material>(StringComparer.OrdinalIgnoreCase);
 
             Material GetCityMaterial(string tName) => GetOrCreateCityMaterial(tName, urpLit, cityMatCache);
@@ -2911,70 +2999,114 @@ namespace MM2.Archive
             bridgesRoot.transform.SetParent(cityRoot.transform, false);
             ExpandBridgePathset($"race/{spec.RaceDir}/{spec.MapName}_bridge.pathset", bridgesRoot.transform, GetCityMaterial, false);
 
-            for (int gx = 0; gx < GridN; gx++)
+            if (useRoomVisibility)
             {
-                for (int gz = 0; gz < GridN; gz++)
+                // 1. Instantiate one lightweight visual MeshRenderer per PSDL room (keeps submeshes well under 128
+                //    and enables instant zero-GC CPVS occlusion toggling), while merging colliders into always-on 4x4 districts.
+                GameObject roomsRoot = new GameObject($"{spec.MapName}_Rooms");
+                roomsRoot.transform.SetParent(cityRoot.transform, false);
+
+                for (int rIdx = 0; rIdx < nRooms; rIdx++)
                 {
-                    RuntimeDistrictChunk ch = chunks[gx, gz];
-                    if (ch.VisualByTexture.Count == 0 && ch.ColTriangles.Count == 0) continue;
-
-                    GameObject chunkGo = new GameObject($"{spec.MapName}_District_{gx}_{gz}");
-                    chunkGo.transform.SetParent(cityRoot.transform, false);
-
-                    if (ch.VisualByTexture.Count > 0)
+                    RuntimeDistrictChunk rch = roomChunks[rIdx];
+                    if (rch.VisualByTexture.Count > 0)
                     {
-                        var allPos = new List<Vector3>();
-                        var allNorm = new List<Vector3>();
-                        var allUV = new List<Vector2>();
-                        var subTris = new List<int[]>();
-                        var mats = new List<Material>();
-
-                        foreach (var kvp in ch.VisualByTexture)
-                        {
-                            RuntimeSubmeshBucket b = kvp.Value;
-                            if (b.Triangles.Count == 0) continue;
-
-                            int baseV = allPos.Count;
-                            allPos.AddRange(b.Positions);
-                            allNorm.AddRange(b.Normals);
-                            allUV.AddRange(b.UVs);
-
-                            int[] indices = new int[b.Triangles.Count];
-                            for (int i = 0; i < indices.Length; i++) indices[i] = baseV + b.Triangles[i];
-                            subTris.Add(indices);
-                            mats.Add(GetCityMaterial(kvp.Key));
-                        }
-
-                        Mesh visMesh = new Mesh
-                        {
-                            name = chunkGo.name,
-                            indexFormat = IndexFormat.UInt32
-                        };
-                        visMesh.SetVertices(allPos);
-                        visMesh.SetNormals(allNorm);
-                        visMesh.SetUVs(0, allUV);
-                        visMesh.subMeshCount = subTris.Count;
-                        for (int s = 0; s < subTris.Count; s++)
-                        {
-                            visMesh.SetTriangles(subTris[s], s, false);
-                        }
-                        visMesh.RecalculateBounds();
-
-                        chunkGo.AddComponent<MeshFilter>().sharedMesh = visMesh;
-                        chunkGo.AddComponent<MeshRenderer>().sharedMaterials = mats.ToArray();
+                        GameObject roomGo = new GameObject($"{spec.MapName}_Room_{rIdx + 1}");
+                        roomGo.transform.SetParent(roomsRoot.transform, false);
+                        roomBuildData[rIdx].RoomRenderer = AttachVisualMeshToGameObject(roomGo, rch, GetCityMaterial);
                     }
 
-                    if (ch.ColPositions.Count > 0 && ch.ColTriangles.Count > 0)
+                    if (rch.ColPositions.Count > 0 && rch.ColTriangles.Count > 0)
                     {
+                        RuntimeDistrictChunk colDst = GetChunk(roomBuildData[rIdx].Center.x, roomBuildData[rIdx].Center.z);
+                        int baseV = colDst.ColPositions.Count;
+                        colDst.ColPositions.AddRange(rch.ColPositions);
+                        for (int t = 0; t < rch.ColTriangles.Count; t++)
+                        {
+                            colDst.ColTriangles.Add(baseV + rch.ColTriangles[t]);
+                        }
+                    }
+                }
+
+                // 2. Always-visible major skyline landmarks & pathset structures (with own always-active collider)
+                if (landmarksChunk.VisualByTexture.Count > 0 || landmarksChunk.ColTriangles.Count > 0)
+                {
+                    GameObject lmGo = new GameObject($"{spec.MapName}_Landmarks");
+                    lmGo.transform.SetParent(cityRoot.transform, false);
+                    if (landmarksChunk.VisualByTexture.Count > 0)
+                    {
+                        AttachVisualMeshToGameObject(lmGo, landmarksChunk, GetCityMaterial);
+                    }
+                    if (landmarksChunk.ColPositions.Count > 0 && landmarksChunk.ColTriangles.Count > 0)
+                    {
+                        Mesh lmColMesh = new Mesh
+                        {
+                            name = $"{lmGo.name}_Col",
+                            indexFormat = IndexFormat.UInt32
+                        };
+                        lmColMesh.SetVertices(landmarksChunk.ColPositions);
+                        lmColMesh.SetTriangles(landmarksChunk.ColTriangles, 0, true);
+                        lmGo.AddComponent<MeshCollider>().sharedMesh = lmColMesh;
+                    }
+                }
+
+                // 3. Always-active 4x4 district MeshColliders (physics & AI never lose ground/wall collision in hidden rooms)
+                for (int gx = 0; gx < GridN; gx++)
+                {
+                    for (int gz = 0; gz < GridN; gz++)
+                    {
+                        RuntimeDistrictChunk ch = chunks[gx, gz];
+                        if (ch.ColPositions.Count == 0 || ch.ColTriangles.Count == 0) continue;
+
+                        GameObject colGo = new GameObject($"{spec.MapName}_District_{gx}_{gz}_Col");
+                        colGo.transform.SetParent(cityRoot.transform, false);
                         Mesh colMesh = new Mesh
                         {
-                            name = $"{chunkGo.name}_Col",
+                            name = colGo.name,
                             indexFormat = IndexFormat.UInt32
                         };
                         colMesh.SetVertices(ch.ColPositions);
                         colMesh.SetTriangles(ch.ColTriangles, 0, true);
-                        var mc = chunkGo.AddComponent<MeshCollider>();
-                        mc.sharedMesh = colMesh;
+                        colGo.AddComponent<MeshCollider>().sharedMesh = colMesh;
+                    }
+                }
+
+                // 4. Attach and initialize recursive CPVS room visibility manager + register dormant prop renderers
+                MM2RoomVisibilityManager visMgr = cityRoot.AddComponent<MM2RoomVisibilityManager>();
+                if (visMgr.Initialize(spec.MapName, roomBuildData, cpvsBytes))
+                {
+                    visMgr.RegisterPropRenderers(bangersRoot.transform);
+                }
+            }
+            else
+            {
+                for (int gx = 0; gx < GridN; gx++)
+                {
+                    for (int gz = 0; gz < GridN; gz++)
+                    {
+                        RuntimeDistrictChunk ch = chunks[gx, gz];
+                        if (ch.VisualByTexture.Count == 0 && ch.ColTriangles.Count == 0) continue;
+
+                        GameObject chunkGo = new GameObject($"{spec.MapName}_District_{gx}_{gz}");
+                        chunkGo.transform.SetParent(cityRoot.transform, false);
+
+                        if (ch.VisualByTexture.Count > 0)
+                        {
+                            AttachVisualMeshToGameObject(chunkGo, ch, GetCityMaterial);
+                        }
+
+                        if (ch.ColPositions.Count > 0 && ch.ColTriangles.Count > 0)
+                        {
+                            Mesh colMesh = new Mesh
+                            {
+                                name = $"{chunkGo.name}_Col",
+                                indexFormat = IndexFormat.UInt32
+                            };
+                            colMesh.SetVertices(ch.ColPositions);
+                            colMesh.SetTriangles(ch.ColTriangles, 0, true);
+                            var mc = chunkGo.AddComponent<MeshCollider>();
+                            mc.sharedMesh = colMesh;
+                        }
                     }
                 }
             }
@@ -2985,6 +3117,120 @@ namespace MM2.Archive
 
             sw.Stop();
             Debug.Log($"[MM2RuntimeCityLoader] Built runtime city '{spec.DisplayName}' ({spec.MapName}) from .ar archives in {sw.ElapsedMilliseconds} ms.");
+        }
+
+        private static MeshRenderer AttachVisualMeshToGameObject(
+            GameObject targetGo,
+            RuntimeDistrictChunk ch,
+            Func<string, Material> getCityMaterial
+        )
+        {
+            if (targetGo == null || ch == null || ch.VisualByTexture.Count == 0) return null;
+
+            var allPos = new List<Vector3>();
+            var allNorm = new List<Vector3>();
+            var allUV = new List<Vector2>();
+            var subTris = new List<int[]>();
+            var mats = new List<Material>();
+
+            foreach (var kvp in ch.VisualByTexture)
+            {
+                RuntimeSubmeshBucket b = kvp.Value;
+                if (b.Triangles.Count == 0) continue;
+
+                int baseV = allPos.Count;
+                allPos.AddRange(b.Positions);
+                allNorm.AddRange(b.Normals);
+                allUV.AddRange(b.UVs);
+
+                int[] indices = new int[b.Triangles.Count];
+                for (int i = 0; i < indices.Length; i++) indices[i] = baseV + b.Triangles[i];
+                subTris.Add(indices);
+                mats.Add(getCityMaterial(kvp.Key));
+            }
+
+            if (subTris.Count == 0) return null;
+
+            Mesh visMesh = new Mesh
+            {
+                name = targetGo.name,
+                indexFormat = IndexFormat.UInt32
+            };
+            visMesh.SetVertices(allPos);
+            visMesh.SetNormals(allNorm);
+            visMesh.SetUVs(0, allUV);
+            visMesh.subMeshCount = subTris.Count;
+            for (int s = 0; s < subTris.Count; s++)
+            {
+                visMesh.SetTriangles(subTris[s], s, false);
+            }
+            visMesh.RecalculateBounds();
+
+            targetGo.AddComponent<MeshFilter>().sharedMesh = visMesh;
+            MeshRenderer mr = targetGo.AddComponent<MeshRenderer>();
+            mr.sharedMaterials = mats.ToArray();
+            return mr;
+        }
+
+        private static bool IsAlwaysVisibleSkylineLandmark(string pkgName, MM2RuntimePkgLoader.ParsedPkg tmpl)
+        {
+            if (!string.IsNullOrEmpty(pkgName))
+            {
+                string low = pkgName.ToLowerInvariant();
+                if (low.Contains("bridge") || low.Contains("transam") || low.Contains("coit") ||
+                    low.Contains("sutro") || low.Contains("alcatraz") || low.Contains("bigben") ||
+                    low.Contains("stpaul") || low.Contains("millen") || low.Contains("ferris") ||
+                    low.Contains("tower") || low.Contains("empire") || low.Contains("wtc") ||
+                    low.Contains("chrysler") || low.Contains("statue") || low.Contains("monument") ||
+                    low.Contains("cathedral") || low.Contains("palace"))
+                {
+                    return true;
+                }
+            }
+
+            if (tmpl != null && tmpl.GeometryChunks != null)
+            {
+                string[] lodOrder = { "H", "M", "L", "VL", "BODY_H", "FACADE_H" };
+                List<MM2RuntimePkgLoader.PkgSection> sections = null;
+                for (int i = 0; i < lodOrder.Length; i++)
+                {
+                    if (tmpl.GeometryChunks.TryGetValue(lodOrder[i], out sections) && sections != null && sections.Count > 0)
+                    {
+                        break;
+                    }
+                }
+                if (sections != null)
+                {
+                    float minX = float.MaxValue, maxX = float.MinValue;
+                    float minY = float.MaxValue, maxY = float.MinValue;
+                    float minZ = float.MaxValue, maxZ = float.MinValue;
+                    for (int s = 0; s < sections.Count; s++)
+                    {
+                        var pts = sections[s].Positions;
+                        if (pts == null) continue;
+                        for (int p = 0; p < pts.Count; p++)
+                        {
+                            Vector3 v = pts[p];
+                            if (v.x < minX) minX = v.x;
+                            if (v.x > maxX) maxX = v.x;
+                            if (v.y < minY) minY = v.y;
+                            if (v.y > maxY) maxY = v.y;
+                            if (v.z < minZ) minZ = v.z;
+                            if (v.z > maxZ) maxZ = v.z;
+                        }
+                    }
+                    if (maxY > minY)
+                    {
+                        float h = maxY - minY;
+                        float span = Mathf.Max(maxX - minX, maxZ - minZ);
+                        if (h > 48f || span > 70f)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
         }
 
         private static void BuildRuntimeMm1CityFromArchives(CitySpec spec)
@@ -4187,7 +4433,8 @@ namespace MM2.Archive
         private static void ExpandInstFile(
             string virtualPath,
             Func<float, float, RuntimeDistrictChunk> getChunk,
-            Transform bangersRoot
+            Transform bangersRoot,
+            Func<int, string, MM2RuntimePkgLoader.ParsedPkg, float, float, RuntimeDistrictChunk> getInstChunk = null
         )
         {
             byte[] data = MM2ArchiveSystem.ReadFileBytes(virtualPath);
@@ -4240,7 +4487,7 @@ namespace MM2.Archive
 
                 if (room == 0 || string.IsNullOrEmpty(pkgName)) continue;
 
-                ExpandSinglePkgWithXrefs(pkgName, variant, (flags & 2) == 0, xa, ya, za, orig, getChunk, bangersRoot);
+                ExpandSinglePkgWithXrefs(pkgName, variant, (flags & 2) == 0, xa, ya, za, orig, getChunk, bangersRoot, room, getInstChunk);
             }
         }
 
@@ -5375,7 +5622,9 @@ namespace MM2.Archive
             Vector3 za,
             Vector3 orig,
             Func<float, float, RuntimeDistrictChunk> getChunk,
-            Transform bangersRoot
+            Transform bangersRoot,
+            int authoredRoomId = 0,
+            Func<int, string, MM2RuntimePkgLoader.ParsedPkg, float, float, RuntimeDistrictChunk> getInstChunk = null
         )
         {
             if (MM2BangerSystem.TryGetBangerSpec(pkgName, out MM2BangerSpec bangerSpec) && bangerSpec != null)
@@ -5401,7 +5650,9 @@ namespace MM2.Archive
             MM2RuntimePkgLoader.ParsedPkg tmpl = MM2RuntimePkgLoader.LoadPkg(pkgName);
             if (tmpl == null) return;
 
-            RuntimeDistrictChunk chunk = getChunk(-orig.x, orig.z);
+            RuntimeDistrictChunk chunk = getInstChunk != null
+                ? getInstChunk(authoredRoomId, pkgName, tmpl, -orig.x, orig.z)
+                : getChunk(-orig.x, orig.z);
             AppendPkgInstanceToChunk(chunk, tmpl, variant, addCollider, xa, ya, za, orig);
 
             if (tmpl.Xrefs != null && tmpl.Xrefs.Count > 0)

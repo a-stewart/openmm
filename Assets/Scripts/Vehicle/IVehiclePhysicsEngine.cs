@@ -44,6 +44,7 @@ namespace MM2.Vehicle
     public struct VehiclePhysicsInput
     {
         public float RawSteer;          // [-1, +1], +1 = right
+        public bool IsAnalogWheel;      // True when driven by a racing wheel (bypasses keyboard discrete ramp)
         public float Throttle;          // [-1, +1], +1 = forward, -1 = brake/reverse (0 when locked)
         public float RawThrottle;       // Unclamped player throttle even during countdown hold (for neutral revving)
         public bool Handbrake;

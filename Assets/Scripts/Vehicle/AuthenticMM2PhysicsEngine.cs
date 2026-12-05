@@ -276,9 +276,17 @@ namespace MM2.Vehicle
                 if (input.ManualShiftDown) transmission.Downshift();
             }
 
-            // Filter steering with .asNode speed-blended discrete filter
-            steerFilter.Update(speedMs, input.IsInputLocked || input.IsTotaled ? 0f : input.RawSteer, dt);
-            steeringInput = steerFilter.Value;
+            // Filter steering with .asNode speed-blended discrete filter (bypassed for 1:1 racing wheel steering)
+            float activeRawSteer = input.IsInputLocked || input.IsTotaled ? 0f : input.RawSteer;
+            if (input.IsAnalogWheel)
+            {
+                steeringInput = Mathf.Clamp(activeRawSteer, -1f, 1f);
+            }
+            else
+            {
+                steerFilter.Update(speedMs, activeRawSteer, dt);
+                steeringInput = steerFilter.Value;
+            }
 
             // Map combined Throttle [-1, +1] to separate Throttle / Brake / Auto-Reverse
             MapDriverPedals(input, signedForwardSpeed, out float throttleOut, out float brakeOut, out float handbrakeOut);

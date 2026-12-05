@@ -446,7 +446,7 @@ namespace MM2.UI
                 new Vector2(1f, 1f),
                 new Vector2(1f, 1f),
                 new Vector2(-18f, -12f),
-                new Vector2(240f, 44f),
+                new Vector2(440f, 44f),
                 28,
                 TextAnchor.UpperRight,
                 neonGreen,
@@ -1577,7 +1577,15 @@ namespace MM2.UI
             {
                 fpsDisplayUpdateTimer = 0.25f;
                 int fps = Mathf.Clamp(Mathf.RoundToInt(1.0f / Mathf.Max(0.0005f, smoothedUnscaledDt)), 1, 9999);
-                txtFpsCounter.text = $"{fps} FPS";
+                MM2RoomVisibilityManager visMgr = MM2RoomVisibilityManager.ActiveInstance;
+                if (MM2GameSession.EnableDebugMode && visMgr != null && visMgr.TotalRoomCount > 0)
+                {
+                    txtFpsCounter.text = $"{fps} FPS | PVS {visMgr.VisibleRoomCount}/{visMgr.TotalRoomCount}";
+                }
+                else
+                {
+                    txtFpsCounter.text = $"{fps} FPS";
+                }
             }
         }
 
@@ -2416,19 +2424,8 @@ namespace MM2.UI
 
         private void HandleManualGearInput(int suggestedForwardGear, bool isReversing)
         {
-            bool shiftUp = false;
-            bool shiftDown = false;
-
-#if ENABLE_INPUT_SYSTEM
-            if (Keyboard.current != null)
-            {
-                shiftUp = Keyboard.current.leftShiftKey.wasPressedThisFrame || Keyboard.current.rightShiftKey.wasPressedThisFrame;
-                shiftDown = Keyboard.current.qKey.wasPressedThisFrame || Keyboard.current.leftCtrlKey.wasPressedThisFrame || Keyboard.current.rightCtrlKey.wasPressedThisFrame;
-            }
-#else
-            shiftUp = Input.GetKeyDown(KeyCode.LeftShift) || Input.GetKeyDown(KeyCode.RightShift);
-            shiftDown = Input.GetKeyDown(KeyCode.Q) || Input.GetKeyDown(KeyCode.LeftControl) || Input.GetKeyDown(KeyCode.RightControl);
-#endif
+            bool shiftUp = MM2Input.WasShiftUpPressedThisFrame();
+            bool shiftDown = MM2Input.WasShiftDownPressedThisFrame();
 
             if (shiftUp)
             {
@@ -2805,29 +2802,17 @@ namespace MM2.UI
 
         private static bool WasMinimapZoomPressedThisFrame()
         {
-#if ENABLE_INPUT_SYSTEM
-            return Keyboard.current != null && Keyboard.current.eKey.wasPressedThisFrame;
-#else
-            return Input.GetKeyDown(KeyCode.E);
-#endif
+            return MM2Input.WasMinimapZoomPressedThisFrame();
         }
 
         private static bool WasMinimapTogglePressedThisFrame()
         {
-#if ENABLE_INPUT_SYSTEM
-            return Keyboard.current != null && Keyboard.current.tabKey.wasPressedThisFrame;
-#else
-            return Input.GetKeyDown(KeyCode.Tab);
-#endif
+            return MM2Input.WasMinimapTogglePressedThisFrame();
         }
 
         private static bool WasMinimapOrientationPressedThisFrame()
         {
-#if ENABLE_INPUT_SYSTEM
-            return Keyboard.current != null && Keyboard.current.fKey.wasPressedThisFrame;
-#else
-            return Input.GetKeyDown(KeyCode.F);
-#endif
+            return MM2Input.WasMinimapOrientationPressedThisFrame();
         }
 
         /// <summary>
