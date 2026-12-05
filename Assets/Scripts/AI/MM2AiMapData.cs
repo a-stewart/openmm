@@ -1265,6 +1265,9 @@ namespace MM2.AI
             IntersectionById.Clear();
             PathFlagsById.Clear();
 
+            var sumPosByInt = new Vector3[numIntersections];
+            var countByInt = new int[numIntersections];
+
             int pos = 4;
             var mm1NoTrafficFlagByPathId = new Dictionary<int, ushort>(numPaths);
             for (int pIdx = 0; pIdx < numPaths; pIdx++)
@@ -1338,6 +1341,40 @@ namespace MM2.AI
                     }
                 }
 
+                // Record exact intersection center anchors from MM1 section 0 and section nSec-1 BEFORE
+                // trimming them off drivingLanes. In MM1 .bai, section 0 and section nSec-1 are single
+                // intersection center points where all lanes converge (e.g. directly on top of a motorway's
+                // central jersey barrier), whereas interior sections 1 .. nSec-2 are the true lane-separated
+                // carriageway vertices.
+                if (startIntersectionId >= 0 && startIntersectionId < numIntersections)
+                {
+                    sumPosByInt[startIntersectionId] += drivingLanes[0][0];
+                    countByInt[startIntersectionId]++;
+                }
+                if (endIntersectionId >= 0 && endIntersectionId < numIntersections)
+                {
+                    sumPosByInt[endIntersectionId] += drivingLanes[0][nSec - 1];
+                    countByInt[endIntersectionId]++;
+                }
+
+                // Trim intersection-center endpoints (section 0 and nSec-1) from MM1 driving lanes so traffic
+                // stays in its parallel carriageway lanes and transitions smoothly via Hermite intersection curves
+                // instead of swerving into the intersection center / central reservation barrier.
+                if (nSec >= 4)
+                {
+                    int trimmedSec = nSec - 2;
+                    var trimmedLanes = new Vector3[drivingLanes.Length][];
+                    for (int l = 0; l < drivingLanes.Length; l++)
+                    {
+                        trimmedLanes[l] = new Vector3[trimmedSec];
+                        Array.Copy(drivingLanes[l], 1, trimmedLanes[l], 0, trimmedSec);
+                    }
+                    var trimmedNormals = new Vector3[trimmedSec];
+                    Array.Copy(upNormals, 1, trimmedNormals, 0, trimmedSec);
+                    drivingLanes = trimmedLanes;
+                    upNormals = trimmedNormals;
+                }
+
                 float effectiveSpeed = speedLimit > 1f ? speedLimit : DefaultSpeedLimit;
                 float densityMult = 1f;
                 if (RoadExceptions.TryGetValue(pathId, out RoadExceptionEntry ex))
@@ -1389,10 +1426,11 @@ namespace MM2.AI
                     if (isOneWay)
                     {
                         Vector3[][] revLanes = ReverseLanePolylines(drivingLanes);
-                        Vector3[] revNormals = new Vector3[nSec];
-                        for (int s = 0; s < nSec; s++)
+                        int laneSecCount = upNormals.Length;
+                        Vector3[] revNormals = new Vector3[laneSecCount];
+                        for (int s = 0; s < laneSecCount; s++)
                         {
-                            revNormals[s] = upNormals[nSec - 1 - s];
+                            revNormals[s] = upNormals[laneSecCount - 1 - s];
                         }
 
                         BaiDirectedRoad cfRoad = CreateDirectedRoad(
@@ -1447,8 +1485,6 @@ namespace MM2.AI
                 }
             }
 
-            var sumPosByInt = new Vector3[numIntersections];
-            var countByInt = new int[numIntersections];
             var connPathsByInt = new List<int>[numIntersections];
             for (int i = 0; i < numIntersections; i++)
             {
@@ -1461,7 +1497,7 @@ namespace MM2.AI
                 int sId = road.StartIntersectionId;
                 if (sId >= 0 && sId < numIntersections)
                 {
-                    if (!road.IsContraflowForRacing || countByInt[sId] == 0)
+                    if (countByInt[sId] == 0)
                     {
                         sumPosByInt[sId] += road.StartPosition;
                         countByInt[sId]++;
@@ -1475,7 +1511,7 @@ namespace MM2.AI
                 int eId = road.EndIntersectionId;
                 if (eId >= 0 && eId < numIntersections)
                 {
-                    if (!road.IsContraflowForRacing || countByInt[eId] == 0)
+                    if (countByInt[eId] == 0)
                     {
                         sumPosByInt[eId] += road.EndPosition;
                         countByInt[eId]++;

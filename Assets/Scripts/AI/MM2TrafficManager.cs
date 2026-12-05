@@ -739,7 +739,35 @@ namespace MM2.AI
             agent.NextRoad = aiMap.ChooseNextOutgoingRoad(agent.CurrentRoad, rng);
             if (agent.NextRoad != null)
             {
-                agent.NextLane = Mathf.Clamp(agent.CurrentLane, 0, Mathf.Max(0, agent.NextRoad.LaneCount - 1));
+                if (!agent.CurrentRoad.IsDividedOrFreeway &&
+                    agent.NextRoad.IsDividedOrFreeway &&
+                    agent.CurrentRoad.LaneCount < agent.NextRoad.LaneCount &&
+                    agent.CurrentRoad.Lanes != null &&
+                    agent.NextRoad.Lanes != null)
+                {
+                    // On-ramp merging onto a multi-lane motorway: pick the nearest carriageway lane
+                    // (typically the outer acceleration lane) rather than cutting across to lane 0.
+                    int curLane = Mathf.Clamp(agent.CurrentLane, 0, agent.CurrentRoad.LaneCount - 1);
+                    Vector3[] curPts = agent.CurrentRoad.Lanes[curLane];
+                    Vector3 curEnd = curPts[curPts.Length - 1];
+                    int bestLane = agent.NextRoad.LaneCount - 1;
+                    float bestSqr = float.MaxValue;
+                    for (int l = 0; l < agent.NextRoad.LaneCount; l++)
+                    {
+                        Vector3 nextStart = agent.NextRoad.Lanes[l][0];
+                        float sqr = (nextStart - curEnd).sqrMagnitude;
+                        if (sqr < bestSqr)
+                        {
+                            bestSqr = sqr;
+                            bestLane = l;
+                        }
+                    }
+                    agent.NextLane = bestLane;
+                }
+                else
+                {
+                    agent.NextLane = Mathf.Clamp(agent.CurrentLane, 0, Mathf.Max(0, agent.NextRoad.LaneCount - 1));
+                }
                 Vector3 cross = Vector3.Cross(agent.CurrentRoad.EndTangent, agent.NextRoad.StartTangent);
                 if (cross.y < -0.28f) agent.TurnSignalDir = -1; // Left turn
                 else if (cross.y > 0.28f) agent.TurnSignalDir = 1; // Right turn
