@@ -74,8 +74,7 @@ namespace MM2.Vehicle
         private bool has3DDashboard;
         private bool povActive;
         private bool exteriorHiddenForPov;
-        private bool mirrorUserOverrideSet;
-        private bool mirrorUserEnabled;
+        private bool mirrorUserEnabled; // Hidden by default; toggled via Backspace key
 
         // Smoothed needle & steering animation state
         private float smoothedSteer;
@@ -508,7 +507,7 @@ namespace MM2.Vehicle
             mirrorCamera.transform.localPosition = mirrorLocalPos;
             mirrorCamera.transform.localRotation = Quaternion.Euler(2.5f, 180f, 0f);
             mirrorCamera.fieldOfView = mirrorFov;
-            mirrorCamera.nearClipPlane = mirrorNearClip;
+            mirrorCamera.nearClipPlane = Mathf.Max(0.45f, mirrorNearClip);
             mirrorCamera.farClipPlane = Mathf.Min(mirrorFarClip, 85f);
 
             if (mirrorCanvasGo == null)
@@ -586,7 +585,7 @@ namespace MM2.Vehicle
         {
             if (controller == null) controller = GetComponent<ArcadeVehicleController>();
 
-            // Allow toggling rear-view mirror anytime with M key
+            // Allow toggling rear-view mirror anytime with Backspace (hidden by default)
             CheckMirrorToggleInput();
 
             bool hudPaused = Time.timeScale < 0.01f;
@@ -609,9 +608,8 @@ namespace MM2.Vehicle
                 }
             }
 
-            // Rear-view mirror: auto-on in PovDash & Bumper unless user toggled M
-            bool defaultMirrorOn = (mode == ArcadeChaseCamera.CameraMode.PovDash || mode == ArcadeChaseCamera.CameraMode.Bumper);
-            bool showMirror = !isPostEventOrbit && !hudPaused && (mirrorUserOverrideSet ? mirrorUserEnabled : defaultMirrorOn);
+            // Rear-view mirror: hidden by default; toggled on/off with Backspace
+            bool showMirror = !isPostEventOrbit && !hudPaused && mirrorUserEnabled;
 
             EnsureMirrorRig();
             if (mirrorPanelGo != null && mirrorPanelGo.activeSelf != showMirror)
@@ -632,15 +630,17 @@ namespace MM2.Vehicle
             bool toggled = false;
 #if ENABLE_INPUT_SYSTEM
             var kb = Keyboard.current;
-            if (kb != null && kb.mKey.wasPressedThisFrame) toggled = true;
+            if (kb != null && kb.backspaceKey.wasPressedThisFrame) toggled = true;
 #else
-            if (Input.GetKeyDown(KeyCode.M)) toggled = true;
+            if (Input.GetKeyDown(KeyCode.Backspace)) toggled = true;
 #endif
             if (toggled)
             {
-                bool currentVisible = mirrorPanelGo != null && mirrorPanelGo.activeSelf;
-                mirrorUserOverrideSet = true;
-                mirrorUserEnabled = !currentVisible;
+                mirrorUserEnabled = !mirrorUserEnabled;
+                if (mirrorUserEnabled)
+                {
+                    nextMirrorRenderTime = 0f;
+                }
             }
         }
 
@@ -778,7 +778,20 @@ namespace MM2.Vehicle
                 cockpitRoot.SetActive(false);
             }
 
+            // Temporarily hide the player's own vehicle body/lights/wheels during mirror rendering
+            // so the trunk, roof, or rear deck never obscures the rear-view mirror feed.
+            bool exteriorWasVisible = !exteriorHiddenForPov;
+            if (exteriorWasVisible)
+            {
+                SetExteriorRenderersEnabled(false);
+            }
+
             mirrorCamera.Render();
+
+            if (exteriorWasVisible)
+            {
+                SetExteriorRenderersEnabled(true);
+            }
 
             if (cockpitWasVisible && cockpitRoot != null)
             {
@@ -790,14 +803,18 @@ namespace MM2.Vehicle
         {
             if (exteriorHiddenForPov == hide) return;
             exteriorHiddenForPov = hide;
+            SetExteriorRenderersEnabled(!hide);
+        }
 
+        private void SetExteriorRenderersEnabled(bool enabled)
+        {
             Transform body = transform.Find("Body_Mesh");
             if (body != null)
             {
                 Renderer[] renderers = body.GetComponentsInChildren<Renderer>(true);
                 for (int i = 0; i < renderers.Length; i++)
                 {
-                    if (renderers[i] != null) renderers[i].enabled = !hide;
+                    if (renderers[i] != null) renderers[i].enabled = enabled;
                 }
             }
 
@@ -807,18 +824,18 @@ namespace MM2.Vehicle
                 Renderer[] lightRenderers = lights.GetComponentsInChildren<Renderer>(true);
                 for (int i = 0; i < lightRenderers.Length; i++)
                 {
-                    if (lightRenderers[i] != null) lightRenderers[i].enabled = !hide;
+                    if (lightRenderers[i] != null) lightRenderers[i].enabled = enabled;
                 }
             }
 
-            // Also hide visual wheels and detachable body parts while sitting inside the 3D cockpit
+            // Also hide visual wheels and detachable body parts while sitting inside the 3D cockpit or rendering the mirror
             Transform wheelsRoot = transform.Find("VisualWheels");
             if (wheelsRoot != null)
             {
                 Renderer[] wheelRenderers = wheelsRoot.GetComponentsInChildren<Renderer>(true);
                 for (int i = 0; i < wheelRenderers.Length; i++)
                 {
-                    if (wheelRenderers[i] != null) wheelRenderers[i].enabled = !hide;
+                    if (wheelRenderers[i] != null) wheelRenderers[i].enabled = enabled;
                 }
             }
 
@@ -828,7 +845,7 @@ namespace MM2.Vehicle
                 Renderer[] partRenderers = detachRoot.GetComponentsInChildren<Renderer>(true);
                 for (int i = 0; i < partRenderers.Length; i++)
                 {
-                    if (partRenderers[i] != null) partRenderers[i].enabled = !hide;
+                    if (partRenderers[i] != null) partRenderers[i].enabled = enabled;
                 }
             }
         }

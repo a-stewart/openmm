@@ -42,6 +42,68 @@ namespace MM2.CameraSystem
         private float defaultNearClip = 0.3f;
         private float defaultFov = 60f;
         private bool cameraDefaultsCaptured;
+        private Transform cachedBumperTarget;
+        private Mesh cachedBumperBodyMesh;
+        private Vector3 computedBumperOffset = new Vector3(0f, 0.90f, 2.35f);
+
+        private Vector3 GetComputedBumperOffset()
+        {
+            if (target == null) return bumperOffset;
+
+            Transform bodyTf = target.Find("Body_Mesh");
+            MeshFilter bodyMf = bodyTf != null ? bodyTf.GetComponent<MeshFilter>() : null;
+            Mesh bodyMesh = bodyMf != null ? bodyMf.sharedMesh : null;
+
+            if (cachedBumperTarget == target && cachedBumperBodyMesh == bodyMesh)
+            {
+                return computedBumperOffset;
+            }
+
+            cachedBumperTarget = target;
+            cachedBumperBodyMesh = bodyMesh;
+
+            float frontZ = 2.15f;
+            float minY = 0.25f;
+            float maxY = 1.45f;
+            bool foundBounds = false;
+
+            if (bodyMesh != null && bodyTf != null)
+            {
+                Bounds b = bodyMesh.bounds;
+                Vector3 s = bodyTf.localScale;
+                Vector3 p = bodyTf.localPosition;
+                float bMaxZ = p.z + Mathf.Max(b.min.z * s.z, b.max.z * s.z);
+                float bMinY = p.y + Mathf.Min(b.min.y * s.y, b.max.y * s.y);
+                float bMaxY = p.y + Mathf.Max(b.min.y * s.y, b.max.y * s.y);
+                if (bMaxZ > 0.5f && bMaxZ < 12f)
+                {
+                    frontZ = bMaxZ;
+                    minY = bMinY;
+                    maxY = bMaxY;
+                    foundBounds = true;
+                }
+            }
+
+            BoxCollider rootCol = target.GetComponent<BoxCollider>();
+            if (rootCol != null)
+            {
+                float colMaxZ = rootCol.center.z + rootCol.size.z * 0.5f;
+                if (!foundBounds || colMaxZ > frontZ)
+                {
+                    frontZ = Mathf.Max(frontZ, colMaxZ);
+                }
+                if (!foundBounds)
+                {
+                    minY = rootCol.center.y - rootCol.size.y * 0.5f;
+                    maxY = rootCol.center.y + rootCol.size.y * 0.5f;
+                }
+            }
+
+            float height = Mathf.Clamp(minY + (maxY - minY) * 0.44f, 0.70f, 1.35f);
+            // Place camera cleanly in front of the frontmost bumper vertex so no vehicle geometry enters the near plane
+            computedBumperOffset = new Vector3(0f, height, frontZ + 0.18f);
+            return computedBumperOffset;
+        }
 
         private void CaptureCameraDefaults()
         {
@@ -177,7 +239,7 @@ namespace MM2.CameraSystem
             switch (currentMode)
             {
                 case CameraMode.Bumper:
-                    baseOffset = bumperOffset;
+                    baseOffset = GetComputedBumperOffset();
                     break;
                 case CameraMode.ChaseFar:
                     baseOffset = farOffset;
