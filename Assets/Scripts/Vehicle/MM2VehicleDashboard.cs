@@ -398,9 +398,14 @@ namespace MM2.Vehicle
             MM2RuntimePkgLoader.MtxData mtx = MM2RuntimePkgLoader.ReadMtx(dashPkgName, mtxSuffix);
             if (mtx.IsValid)
             {
-                Vector3 minU = AgeToUnity(mtx.Min);
-                Vector3 maxU = AgeToUnity(mtx.Max);
-                pivotUnity = (minU + maxU) * 0.5f + pivotOffsetUnity;
+                // In MM2 .mtx files, bytes 24..35 (stored in mtx.Size) hold the part's authored pivot/origin
+                // vector. On retail MM2 dashboards this equals (Min + Max) * 0.5, while on community mod
+                // dashboards (e.g. ZModeler exports) mtx.Size carries the non-zero pivot that *PivotOffset
+                // in *_dash.asNode offsets against.
+                Vector3 mtxOriginAge = mtx.Size.sqrMagnitude > 1e-8f
+                    ? mtx.Size
+                    : (mtx.Min + mtx.Max) * 0.5f;
+                pivotUnity = AgeToUnity(mtxOriginAge) + pivotOffsetUnity;
             }
 
             GameObject go = MM2RuntimePkgLoader.BuildRuntimeDashboardPart(
