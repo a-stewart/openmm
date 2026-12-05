@@ -59,10 +59,22 @@ namespace MM2.AI
         public float StopSignTimer;
         public bool StoppedAtCurrentSign;
 
-        // Impact / free-physics reaction state
+        // Smooth lane-change & obstacle avoidance state
+        public int LaneChangeFromLane;
+        public float LaneChangeProgress = 1f;
+        public int LaneChangeSignalDir; // -1 = left, 0 = none, +1 = right
+        public float BlockedTimer;
+        public float LaneChangeCooldown;
+        public float LateralSwerveOffset;
+
+        // Impact / free-physics reaction & active lane recovery state
         public bool IsKnockedOffRail;
         public float KnockedTimer;
         public float RecoverTimer;
+        public bool IsRecoveringToLane;
+        public float LaneRecoveryProgress;
+        public Vector3 LaneRecoveryStartPos;
+        public Quaternion LaneRecoveryStartRot;
 
         private void OnCollisionEnter(Collision collision)
         {
@@ -97,6 +109,12 @@ namespace MM2.AI
             if (!IsKnockedOffRail)
             {
                 IsKnockedOffRail = true;
+                IsRecoveringToLane = false;
+                LaneRecoveryProgress = 0f;
+                LaneChangeProgress = 1f;
+                LaneChangeSignalDir = 0;
+                LateralSwerveOffset = 0f;
+                BlockedTimer = 0f;
                 KnockedTimer = 0f;
                 RecoverTimer = 0f;
                 if (Body != null)
@@ -107,7 +125,10 @@ namespace MM2.AI
             }
             else
             {
+                IsRecoveringToLane = false;
+                LaneRecoveryProgress = 0f;
                 KnockedTimer = 0f;
+                RecoverTimer = 0f;
             }
         }
     }
@@ -288,6 +309,69 @@ namespace MM2.AI
         {
             if (agent.Body == null) return;
 
+            // Active smooth steer-back recovery onto nearest lane
+            if (agent.IsRecoveringToLane)
+            {
+                if (agent.CurrentRoad == null)
+                {
+                    agent.IsRecoveringToLane = false;
+                    TrySpawnOrPlaceAgent(agent, initialPopulate: false);
+                    return;
+                }
+
+                agent.IsBraking = false;
+                agent.LaneRecoveryProgress = Mathf.Min(1f, agent.LaneRecoveryProgress + dt * 0.68f);
+                float u = agent.LaneRecoveryProgress;
+                float smoothU = u * u * (3f - 2f * u);
+
+                // Pull gently forward along the lane while merging back in
+                float mergeSpeed = Mathf.Lerp(2.2f, 6.0f, smoothU);
+                agent.CurrentSpeed = mergeSpeed;
+                agent.DistanceAlongRoad = Mathf.Min(
+                    agent.CurrentRoad.TotalLength - 0.5f,
+                    agent.DistanceAlongRoad + mergeSpeed * dt
+                );
+
+                agent.CurrentRoad.SampleLanePose(
+                    agent.CurrentLane,
+                    agent.DistanceAlongRoad,
+                    out Vector3 lanePos,
+                    out Vector3 laneFwd,
+                    out Vector3 laneUp
+                );
+                if (laneUp.y < 0.5f) laneUp = Vector3.up;
+                lanePos += laneUp * agent.GroundClearanceOffset;
+
+                Vector3 blendedPos = Vector3.Lerp(agent.LaneRecoveryStartPos, lanePos, smoothU);
+                if (TrySampleStaticRoadSurface(blendedPos, lanePos.y, out float roadY, out Vector3 roadNormal))
+                {
+                    blendedPos.y = roadY + agent.GroundClearanceOffset;
+                    laneUp = roadNormal;
+                }
+
+                Quaternion laneRot = Quaternion.LookRotation(laneFwd, laneUp);
+                Quaternion blendedRot = Quaternion.Slerp(agent.LaneRecoveryStartRot, laneRot, smoothU);
+
+                float yawDelta = Mathf.DeltaAngle(agent.transform.eulerAngles.y, blendedRot.eulerAngles.y);
+                agent.SteerVisualAngle = Mathf.MoveTowards(agent.SteerVisualAngle, Mathf.Clamp(yawDelta * 4f, -28f, 28f), 140f * dt);
+
+                agent.Body.MovePosition(blendedPos);
+                agent.Body.MoveRotation(blendedRot);
+                agent.Body.linearVelocity = (blendedRot * Vector3.forward) * mergeSpeed;
+                agent.Body.angularVelocity = Vector3.zero;
+
+                if (agent.LaneRecoveryProgress >= 1f)
+                {
+                    agent.IsRecoveringToLane = false;
+                    agent.IsKnockedOffRail = false;
+                    agent.KnockedTimer = 0f;
+                    agent.RecoverTimer = 0f;
+                    agent.LaneChangeSignalDir = 0;
+                    agent.LaneChangeCooldown = 3.0f;
+                }
+                return;
+            }
+
             agent.KnockedTimer += dt;
             agent.IsBraking = true;
 
@@ -299,37 +383,59 @@ namespace MM2.AI
 
             if (speed > 0.1f)
             {
-                Vector3 dragForce = -horizVel * 2.2f;
+                Vector3 dragForce = -horizVel * 2.4f;
                 agent.Body.AddForce(dragForce, ForceMode.Acceleration);
             }
 
-            // If upright and nearly stopped after being bumped, either recover to nearest road or recycle when far
+            // Once settled upright after a collision, smoothly steer back onto the nearest valid lane
             bool isUpright = Vector3.Dot(agent.transform.up, Vector3.up) > 0.65f;
-            if (speed < 1.0f && agent.KnockedTimer > 3.5f)
+            if (speed < 1.25f && agent.KnockedTimer > 1.8f)
             {
                 agent.RecoverTimer += dt;
-                if (isUpright && agent.RecoverTimer > 2.5f && distSqToPlayer > 35f * 35f)
+                if (isUpright && agent.RecoverTimer > 1.2f && distSqToPlayer > 7.5f * 7.5f)
                 {
-                    // Snap back onto nearest road if close enough to the road centerline
-                    MM2AiMapData.BaiDirectedRoad nearestRoad = aiMap.FindNearestRoad(
+                    MM2AiMapData.BaiDirectedRoad nearestRoad = aiMap.FindNearestRoadOnSameDeck(
                         agent.transform.position,
                         agent.transform.forward,
+                        maxHorizontalDist: 14f,
+                        maxVerticalDiff: 4.5f,
                         out int lane,
                         out float distAlong
                     );
+                    if (nearestRoad == null)
+                    {
+                        nearestRoad = aiMap.FindNearestRoad(
+                            agent.transform.position,
+                            agent.transform.forward,
+                            out lane,
+                            out distAlong
+                        );
+                    }
 
                     if (nearestRoad != null)
                     {
-                        nearestRoad.SampleLanePose(lane, distAlong, out Vector3 lanePos, out Vector3 laneFwd, out _);
-                        if ((agent.transform.position - lanePos).sqrMagnitude < 25f &&
-                            Vector3.Dot(agent.transform.forward, laneFwd) > 0.5f)
+                        float targetDist = Mathf.Clamp(distAlong + 2.5f, 0f, Mathf.Max(0f, nearestRoad.TotalLength - 1.5f));
+                        nearestRoad.SampleLanePose(lane, targetDist, out Vector3 lanePos, out Vector3 laneFwd, out _);
+                        float flatSq = (new Vector2(agent.transform.position.x - lanePos.x, agent.transform.position.z - lanePos.z)).sqrMagnitude;
+                        float dy = Mathf.Abs(agent.transform.position.y - lanePos.y);
+
+                        if (flatSq < 13f * 13f && dy < 3.5f)
                         {
+                            Vector3 toLane = lanePos - agent.transform.position;
+                            toLane.y = 0f;
+                            float sideDot = Vector3.Dot(toLane, agent.transform.right);
+
                             agent.CurrentRoad = nearestRoad;
                             agent.CurrentLane = lane;
-                            agent.DistanceAlongRoad = distAlong;
+                            agent.DistanceAlongRoad = targetDist;
                             agent.InIntersectionTransition = false;
-                            agent.IsKnockedOffRail = false;
+                            agent.IsRecoveringToLane = true;
+                            agent.LaneRecoveryProgress = 0f;
+                            agent.LaneRecoveryStartPos = agent.transform.position;
+                            agent.LaneRecoveryStartRot = agent.transform.rotation;
+                            agent.LaneChangeSignalDir = sideDot < -0.5f ? -1 : (sideDot > 0.5f ? 1 : 0);
                             agent.Body.useGravity = false;
+                            agent.Body.constraints = RigidbodyConstraints.None;
                             agent.Body.angularVelocity = Vector3.zero;
                             AssignNextRoad(agent);
                             return;
@@ -337,7 +443,9 @@ namespace MM2.AI
                     }
                 }
 
-                if (agent.KnockedTimer > 9f && distSqToPlayer > 55f * 55f)
+                // Recycle flipped or stranded wrecks once clear of the immediate vicinity
+                if ((agent.KnockedTimer > 6.5f && distSqToPlayer > 28f * 28f) ||
+                    (agent.KnockedTimer > 12.0f && distSqToPlayer > 14f * 14f))
                 {
                     TrySpawnOrPlaceAgent(agent, initialPopulate: false);
                 }
@@ -356,6 +464,12 @@ namespace MM2.AI
             float speedLimit = agent.CurrentRoad.SpeedLimit * agent.PersonalSpeedMultiplier;
             float desiredSpeed = speedLimit;
             agent.IsBraking = false;
+            bool stoppedForTrafficControl = false;
+
+            if (agent.LaneChangeCooldown > 0f)
+            {
+                agent.LaneChangeCooldown = Mathf.Max(0f, agent.LaneChangeCooldown - dt);
+            }
 
             // Check intersection traffic lights or stop signs when approaching the end of CurrentRoad
             if (!agent.InIntersectionTransition)
@@ -382,6 +496,7 @@ namespace MM2.AI
                                 desiredSpeed = Mathf.Min(desiredSpeed, Mathf.Sqrt(2f * 6.5f * Mathf.Max(0f, distToStopLine - 0.5f)));
                             }
                             agent.IsBraking = true;
+                            stoppedForTrafficControl = true;
                         }
                     }
                     else if (agent.CurrentRoad.HasStopSignAtEnd && !agent.StoppedAtCurrentSign)
@@ -390,6 +505,7 @@ namespace MM2.AI
                         {
                             desiredSpeed = 0f;
                             agent.IsBraking = true;
+                            stoppedForTrafficControl = true;
                             agent.StopSignTimer += dt;
                             if (agent.StopSignTimer >= 1.1f)
                             {
@@ -400,6 +516,7 @@ namespace MM2.AI
                         {
                             desiredSpeed = Mathf.Min(desiredSpeed, Mathf.Sqrt(2f * 6.5f * Mathf.Max(0f, distToStopLine - 0.5f)));
                             agent.IsBraking = true;
+                            stoppedForTrafficControl = true;
                         }
                     }
                 }
@@ -419,7 +536,60 @@ namespace MM2.AI
             }
 
             // 2. Check for vehicles ahead in the same lane or in a forward cone (including player, opponents, cops)
-            float obstacleGap = FindMinimumForwardGap(agent, playerPos, out float obstacleSpeed);
+            float obstacleGap = FindMinimumForwardGap(
+                agent,
+                playerPos,
+                out float obstacleSpeed,
+                out bool obstacleIsStoppedOrWrecked,
+                out float obstacleLateralSign
+            );
+
+            // 2b. Obstacle avoidance: change lanes smoothly on multi-lane roads or swerve slightly on 1-lane roads
+            // when blocked by a wrecked/parked vehicle or slow obstruction (never bypassing red lights).
+            if (!agent.InIntersectionTransition && !stoppedForTrafficControl && obstacleGap < 15.5f)
+            {
+                float distToEnd = agent.CurrentRoad.TotalLength - agent.DistanceAlongRoad;
+                bool slowOrStoppedObstacle = obstacleSpeed < 3.5f || (obstacleSpeed < speedLimit * 0.55f && obstacleGap < 12f);
+
+                if (slowOrStoppedObstacle && distToEnd > 16f)
+                {
+                    agent.BlockedTimer += dt;
+
+                    if (agent.CurrentRoad.LaneCount > 1 && agent.LaneChangeProgress >= 1f && agent.LaneChangeCooldown <= 0f)
+                    {
+                        float triggerDelay = obstacleIsStoppedOrWrecked ? 0.55f : 1.25f;
+                        if (agent.BlockedTimer >= triggerDelay && TryStartLaneChange(agent, playerPos))
+                        {
+                            // Re-evaluate forward gap in the new target lane immediately so the car pulls out cleanly
+                            obstacleGap = FindMinimumForwardGap(
+                                agent,
+                                playerPos,
+                                out obstacleSpeed,
+                                out obstacleIsStoppedOrWrecked,
+                                out obstacleLateralSign
+                            );
+                        }
+                    }
+                    else if (agent.CurrentRoad.LaneCount == 1 && obstacleIsStoppedOrWrecked && agent.BlockedTimer >= 1.15f)
+                    {
+                        float desiredSwerve = ComputeSafeSingleLaneSwerve(agent, obstacleLateralSign);
+                        agent.LateralSwerveOffset = Mathf.MoveTowards(agent.LateralSwerveOffset, desiredSwerve, 2.2f * dt);
+                    }
+                }
+                else
+                {
+                    agent.BlockedTimer = Mathf.Max(0f, agent.BlockedTimer - dt * 2f);
+                }
+            }
+            else
+            {
+                agent.BlockedTimer = Mathf.Max(0f, agent.BlockedTimer - dt * 2.5f);
+                if (Mathf.Abs(agent.LateralSwerveOffset) > 0.001f)
+                {
+                    agent.LateralSwerveOffset = Mathf.MoveTowards(agent.LateralSwerveOffset, 0f, 1.8f * dt);
+                }
+            }
+
             float safeGap = 3.8f + agent.CurrentSpeed * 0.65f;
             if (obstacleGap < safeGap + 14f)
             {
@@ -530,6 +700,45 @@ namespace MM2.AI
                     out targetForward,
                     out targetUp
                 );
+
+                // Smooth lateral interpolation during a multi-lane obstacle-avoidance lane change
+                if (agent.LaneChangeProgress < 1f)
+                {
+                    float rate = Mathf.Lerp(0.55f, 0.90f, Mathf.Clamp01(agent.CurrentSpeed / 14f));
+                    agent.LaneChangeProgress = Mathf.Min(1f, agent.LaneChangeProgress + dt * rate);
+                    float u = agent.LaneChangeProgress;
+                    float smoothU = u * u * (3f - 2f * u);
+
+                    int fromLane = Mathf.Clamp(agent.LaneChangeFromLane, 0, Mathf.Max(0, agent.CurrentRoad.LaneCount - 1));
+                    agent.CurrentRoad.SampleLanePose(
+                        fromLane,
+                        agent.DistanceAlongRoad,
+                        out Vector3 fromPos,
+                        out Vector3 fromFwd,
+                        out Vector3 fromUp
+                    );
+
+                    Vector3 lateralShift = targetPos - fromPos;
+                    targetPos = Vector3.Lerp(fromPos, targetPos, smoothU);
+                    targetUp = Vector3.Slerp(fromUp, targetUp, smoothU).normalized;
+
+                    // Angle the vehicle slightly into the lane change (strongest mid-maneuver)
+                    float midCurve = Mathf.Sin(smoothU * Mathf.PI);
+                    Vector3 flatShift = new Vector3(lateralShift.x, 0f, lateralShift.z);
+                    if (flatShift.sqrMagnitude > 0.01f)
+                    {
+                        Vector3 blendedFwd = Vector3.Slerp(fromFwd, targetForward, smoothU) + flatShift.normalized * (0.28f * midCurve);
+                        if (blendedFwd.sqrMagnitude > 0.001f)
+                        {
+                            targetForward = blendedFwd.normalized;
+                        }
+                    }
+
+                    if (agent.LaneChangeProgress >= 1f)
+                    {
+                        agent.LaneChangeSignalDir = 0;
+                    }
+                }
             }
             else
             {
@@ -547,6 +756,11 @@ namespace MM2.AI
             Vector3 levelRight = new Vector3(flatFwd.z, 0f, -flatFwd.x);
             Vector3 cleanUp = Vector3.Cross(targetForward.normalized, levelRight).normalized;
             if (cleanUp.y < 0.5f) cleanUp = Vector3.up;
+
+            if (!agent.InIntersectionTransition && Mathf.Abs(agent.LateralSwerveOffset) > 0.01f)
+            {
+                targetPos += levelRight * agent.LateralSwerveOffset;
+            }
 
             targetPos += cleanUp * agent.GroundClearanceOffset;
             Quaternion targetRot = Quaternion.LookRotation(targetForward, cleanUp);
@@ -581,13 +795,21 @@ namespace MM2.AI
             }
         }
 
-        private float FindMinimumForwardGap(MM2AmbientVehicleAgent agent, Vector3 playerPos, out float obstacleSpeed)
+        private float FindMinimumForwardGap(
+            MM2AmbientVehicleAgent agent,
+            Vector3 playerPos,
+            out float obstacleSpeed,
+            out bool obstacleIsStoppedOrWrecked,
+            out float obstacleLateralSign)
         {
             float minGap = 999f;
             obstacleSpeed = 0f;
+            obstacleIsStoppedOrWrecked = false;
+            obstacleLateralSign = 0f;
 
             Vector3 myPos = agent.transform.position;
             Vector3 myFwd = agent.transform.forward;
+            Vector3 myRight = agent.transform.right;
 
             // 1. Check other ambient agents
             for (int i = 0; i < activeAgents.Count; i++)
@@ -607,6 +829,8 @@ namespace MM2.AI
                         {
                             minGap = gap;
                             obstacleSpeed = other.CurrentSpeed;
+                            obstacleIsStoppedOrWrecked = other.IsKnockedOffRail || other.CurrentSpeed < 0.8f;
+                            obstacleLateralSign = Mathf.Sign(Vector3.Dot(other.transform.position - myPos, myRight));
                         }
                         continue;
                     }
@@ -629,23 +853,32 @@ namespace MM2.AI
                     {
                         minGap = gap;
                         obstacleSpeed = other.CurrentSpeed;
+                        obstacleIsStoppedOrWrecked = other.IsKnockedOffRail || other.CurrentSpeed < 0.8f;
+                        obstacleLateralSign = Vector3.Dot(toOther, myRight) >= 0f ? 1f : -1f;
                     }
                 }
             }
 
             // 2. Check Player vehicle
+            float playerFwdSpeed = playerRigidbody != null ? Vector3.Dot(playerRigidbody.linearVelocity, myFwd) : 0f;
+            float beforePlayerGap = minGap;
             CheckExternalObstacle(
                 myPos,
                 myFwd,
                 agent.HalfLength,
                 agent.HalfWidth,
                 playerPos,
-                playerRigidbody != null ? Vector3.Dot(playerRigidbody.linearVelocity, myFwd) : 0f,
+                playerFwdSpeed,
                 2.2f,
                 0.95f,
                 ref minGap,
                 ref obstacleSpeed
             );
+            if (minGap < beforePlayerGap)
+            {
+                obstacleIsStoppedOrWrecked = Mathf.Abs(playerFwdSpeed) < 1.8f;
+                obstacleLateralSign = Vector3.Dot(playerPos - myPos, myRight) >= 0f ? 1f : -1f;
+            }
 
             // 3. Check Opponents if active
             if (MM2OpponentManager.Instance != null)
@@ -655,6 +888,7 @@ namespace MM2.AI
                 {
                     var opp = opponents[i];
                     if (opp == null) continue;
+                    float beforeGap = minGap;
                     CheckExternalObstacle(
                         myPos,
                         myFwd,
@@ -667,6 +901,11 @@ namespace MM2.AI
                         ref minGap,
                         ref obstacleSpeed
                     );
+                    if (minGap < beforeGap)
+                    {
+                        obstacleIsStoppedOrWrecked = opp.CurrentSpeed < 1.2f;
+                        obstacleLateralSign = Vector3.Dot(opp.transform.position - myPos, myRight) >= 0f ? 1f : -1f;
+                    }
                 }
             }
 
@@ -678,6 +917,7 @@ namespace MM2.AI
                 {
                     var cop = cops[i];
                     if (cop == null) continue;
+                    float beforeGap = minGap;
                     CheckExternalObstacle(
                         myPos,
                         myFwd,
@@ -690,10 +930,138 @@ namespace MM2.AI
                         ref minGap,
                         ref obstacleSpeed
                     );
+                    if (minGap < beforeGap)
+                    {
+                        obstacleIsStoppedOrWrecked = cop.CurrentSpeed < 1.2f;
+                        obstacleLateralSign = Vector3.Dot(cop.transform.position - myPos, myRight) >= 0f ? 1f : -1f;
+                    }
                 }
             }
 
             return minGap;
+        }
+
+        private bool TryStartLaneChange(MM2AmbientVehicleAgent agent, Vector3 playerPos)
+        {
+            if (agent.CurrentRoad == null || agent.CurrentRoad.LaneCount <= 1) return false;
+
+            int curLane = agent.CurrentLane;
+            // Try inner/passing lane first, then outer lane
+            int firstCandidate = curLane > 0 ? curLane - 1 : curLane + 1;
+            int secondCandidate = curLane > 0 ? curLane + 1 : -1;
+
+            int chosenLane = -1;
+            if (firstCandidate >= 0 && firstCandidate < agent.CurrentRoad.LaneCount &&
+                IsAdjacentLaneClear(agent, firstCandidate, playerPos))
+            {
+                chosenLane = firstCandidate;
+            }
+            else if (secondCandidate >= 0 && secondCandidate < agent.CurrentRoad.LaneCount &&
+                     IsAdjacentLaneClear(agent, secondCandidate, playerPos))
+            {
+                chosenLane = secondCandidate;
+            }
+
+            if (chosenLane < 0) return false;
+
+            agent.CurrentRoad.SampleLanePose(curLane, agent.DistanceAlongRoad, out Vector3 fromPos, out Vector3 fwd, out _);
+            agent.CurrentRoad.SampleLanePose(chosenLane, agent.DistanceAlongRoad, out Vector3 toPos, out _, out _);
+            Vector3 right = Vector3.Cross(Vector3.up, fwd).normalized;
+            float sideDot = Vector3.Dot(toPos - fromPos, right);
+
+            agent.LaneChangeFromLane = curLane;
+            agent.CurrentLane = chosenLane;
+            agent.LaneChangeProgress = 0f;
+            agent.LaneChangeSignalDir = sideDot < 0f ? -1 : 1;
+            agent.LaneChangeCooldown = 4.2f;
+            agent.BlockedTimer = 0f;
+            agent.LateralSwerveOffset = 0f;
+
+            if (agent.NextRoad != null && agent.NextRoad.LaneCount > 0)
+            {
+                bool isRampMerge = !agent.CurrentRoad.IsDividedOrFreeway &&
+                    agent.NextRoad.IsDividedOrFreeway &&
+                    agent.CurrentRoad.LaneCount < agent.NextRoad.LaneCount;
+                if (!isRampMerge)
+                {
+                    agent.NextLane = Mathf.Clamp(chosenLane, 0, agent.NextRoad.LaneCount - 1);
+                }
+            }
+            return true;
+        }
+
+        private bool IsAdjacentLaneClear(MM2AmbientVehicleAgent agent, int candidateLane, Vector3 playerPos)
+        {
+            agent.CurrentRoad.SampleLanePose(candidateLane, agent.DistanceAlongRoad, out Vector3 candPos, out Vector3 candFwd, out _);
+            Vector3 flatFwd = new Vector3(candFwd.x, 0f, candFwd.z);
+            if (flatFwd.sqrMagnitude > 0.001f) flatFwd.Normalize();
+            else flatFwd = Vector3.forward;
+
+            // Check against all ambient traffic vehicles
+            for (int i = 0; i < activeAgents.Count; i++)
+            {
+                MM2AmbientVehicleAgent other = activeAgents[i];
+                if (other == null || other == agent) continue;
+
+                if (!other.IsKnockedOffRail && !other.InIntersectionTransition &&
+                    other.CurrentRoad == agent.CurrentRoad && other.CurrentLane == candidateLane)
+                {
+                    float delta = other.DistanceAlongRoad - agent.DistanceAlongRoad;
+                    if (delta > -(agent.HalfLength + other.HalfLength + 8.5f) &&
+                        delta < (agent.HalfLength + other.HalfLength + 20.0f))
+                    {
+                        return false;
+                    }
+                }
+
+                Vector3 toOther = other.transform.position - candPos;
+                if (toOther.sqrMagnitude > 26f * 26f) continue;
+                float fwdProj = Vector3.Dot(toOther, flatFwd);
+                if (fwdProj < -10f || fwdProj > 22f) continue;
+                Vector3 lat = toOther - flatFwd * fwdProj;
+                if (lat.x * lat.x + lat.z * lat.z < (agent.HalfWidth + other.HalfWidth + 0.7f) * (agent.HalfWidth + other.HalfWidth + 0.7f))
+                {
+                    return false;
+                }
+            }
+
+            // Check against player car
+            Vector3 toPlayer = playerPos - candPos;
+            if (toPlayer.sqrMagnitude < 28f * 28f)
+            {
+                float fwdProj = Vector3.Dot(toPlayer, flatFwd);
+                if (fwdProj > -12f && fwdProj < 22f)
+                {
+                    Vector3 lat = toPlayer - flatFwd * fwdProj;
+                    if (lat.x * lat.x + lat.z * lat.z < (agent.HalfWidth + 1.75f) * (agent.HalfWidth + 1.75f))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        private static float ComputeSafeSingleLaneSwerve(MM2AmbientVehicleAgent agent, float obstacleLateralSign)
+        {
+            float preferredDir = obstacleLateralSign >= 0f ? -1f : 1f;
+            Vector3 origin = agent.transform.position + Vector3.up * 0.65f;
+            Vector3 sideVec = agent.transform.right * preferredDir;
+            if (!Physics.Raycast(origin, sideVec, out RaycastHit hit, agent.HalfWidth + 2.0f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore) ||
+                hit.rigidbody != null)
+            {
+                return preferredDir * 1.45f;
+            }
+
+            Vector3 altVec = -sideVec;
+            if (!Physics.Raycast(origin, altVec, out RaycastHit altHit, agent.HalfWidth + 2.0f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore) ||
+                altHit.rigidbody != null)
+            {
+                return -preferredDir * 1.45f;
+            }
+
+            return 0f;
         }
 
         private static void CheckExternalObstacle(
@@ -843,6 +1211,10 @@ namespace MM2.AI
             agent.DistanceAlongRoad = Mathf.Clamp(overshoot, 0f, Mathf.Max(0f, agent.CurrentRoad.TotalLength - 0.5f));
             agent.StopSignTimer = 0f;
             agent.StoppedAtCurrentSign = false;
+            agent.LaneChangeProgress = 1f;
+            agent.LaneChangeSignalDir = 0;
+            agent.LateralSwerveOffset = 0f;
+            agent.BlockedTimer = 0f;
             AssignNextRoad(agent);
         }
 
@@ -935,15 +1307,23 @@ namespace MM2.AI
                 agent.BrakelightsGlow.SetActive(agent.IsBraking);
             }
 
-            // Turn signals when approaching an intersection turn
-            bool approachingTurn = !agent.IsKnockedOffRail &&
+            // Turn signals when approaching an intersection turn, changing lanes, or merging back from a collision
+            int activeSignalDir = 0;
+            if ((agent.IsRecoveringToLane || agent.LaneChangeProgress < 1f) && agent.LaneChangeSignalDir != 0)
+            {
+                activeSignalDir = agent.LaneChangeSignalDir;
+            }
+            else if (!agent.IsKnockedOffRail &&
                 agent.TurnSignalDir != 0 &&
                 (agent.InIntersectionTransition ||
-                 (agent.CurrentRoad != null && (agent.CurrentRoad.TotalLength - agent.DistanceAlongRoad) < 28f));
+                 (agent.CurrentRoad != null && (agent.CurrentRoad.TotalLength - agent.DistanceAlongRoad) < 28f)))
+            {
+                activeSignalDir = agent.TurnSignalDir;
+            }
 
-            bool blinkOn = approachingTurn && (Mathf.FloorToInt(worldTime * 3.2f) & 1) == 0;
-            bool leftSignal = blinkOn && agent.TurnSignalDir < 0;
-            bool rightSignal = blinkOn && agent.TurnSignalDir > 0;
+            bool blinkOn = activeSignalDir != 0 && (Mathf.FloorToInt(worldTime * 3.2f) & 1) == 0;
+            bool leftSignal = blinkOn && activeSignalDir < 0;
+            bool rightSignal = blinkOn && activeSignalDir > 0;
 
             if (agent.SignalLeftGlow != null && agent.SignalLeftGlow.activeSelf != leftSignal)
             {
@@ -1068,6 +1448,14 @@ namespace MM2.AI
             existingAgent.DistanceAlongRoad = chosenDist;
             existingAgent.InIntersectionTransition = false;
             existingAgent.IsKnockedOffRail = false;
+            existingAgent.IsRecoveringToLane = false;
+            existingAgent.LaneRecoveryProgress = 0f;
+            existingAgent.LaneChangeFromLane = chosenLane;
+            existingAgent.LaneChangeProgress = 1f;
+            existingAgent.LaneChangeSignalDir = 0;
+            existingAgent.BlockedTimer = 0f;
+            existingAgent.LaneChangeCooldown = 0f;
+            existingAgent.LateralSwerveOffset = 0f;
             existingAgent.KnockedTimer = 0f;
             existingAgent.RecoverTimer = 0f;
             existingAgent.StopSignTimer = 0f;

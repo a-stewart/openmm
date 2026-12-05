@@ -14,10 +14,19 @@ namespace MM2.AI
         Pursuit
     }
 
+    public enum MM2PolicePursuitRole
+    {
+        LeadTail = 0,
+        LeftFlank = 1,
+        RightFlank = 2,
+        AheadIntercept = 3
+    }
+
     public class MM2PoliceAgent : MonoBehaviour
     {
         public string PkgName = "vpcop";
         public MM2PoliceState State = MM2PoliceState.StationaryWatch;
+        public MM2PolicePursuitRole PursuitRole = MM2PolicePursuitRole.LeadTail;
         public Rigidbody Body;
         public BoxCollider MainCollider;
         public MM2VehicleDamage Damage;
@@ -125,6 +134,7 @@ namespace MM2.AI
         private PhysicsMaterial copPhysMat;
 
         private readonly List<MM2PoliceAgent> activeCops = new List<MM2PoliceAgent>();
+        private readonly List<MM2PoliceAgent> pursuingPlayerBuffer = new List<MM2PoliceAgent>(8);
         private readonly System.Random rng = new System.Random(19991024);
 
         private AudioClip wailSirenClip;
@@ -446,6 +456,8 @@ namespace MM2.AI
             float dt = Time.fixedDeltaTime;
             float worldTime = Time.time;
 
+            AssignCoordinatedPursuitRoles();
+
             for (int i = 0; i < activeCops.Count; i++)
             {
                 MM2PoliceAgent cop = activeCops[i];
@@ -647,6 +659,51 @@ namespace MM2.AI
             }
         }
 
+        private void AssignCoordinatedPursuitRoles()
+        {
+            pursuingPlayerBuffer.Clear();
+            if (playerTransform == null) return;
+
+            Vector3 playerPos = playerTransform.position;
+            for (int i = 0; i < activeCops.Count; i++)
+            {
+                MM2PoliceAgent cop = activeCops[i];
+                if (cop == null || (cop.Damage != null && cop.Damage.IsTotaled)) continue;
+                if (cop.State == MM2PoliceState.Pursuit && cop.TargetTransform == playerTransform)
+                {
+                    pursuingPlayerBuffer.Add(cop);
+                }
+            }
+
+            int count = pursuingPlayerBuffer.Count;
+            if (count == 0) return;
+
+            // Insertion sort by squared distance to player (closest cop takes LeadTail)
+            for (int i = 1; i < count; i++)
+            {
+                MM2PoliceAgent key = pursuingPlayerBuffer[i];
+                float keyDistSq = (key.transform.position - playerPos).sqrMagnitude;
+                int j = i - 1;
+                while (j >= 0 && (pursuingPlayerBuffer[j].transform.position - playerPos).sqrMagnitude > keyDistSq)
+                {
+                    pursuingPlayerBuffer[j + 1] = pursuingPlayerBuffer[j];
+                    j--;
+                }
+                pursuingPlayerBuffer[j + 1] = key;
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                pursuingPlayerBuffer[i].PursuitRole = i switch
+                {
+                    0 => MM2PolicePursuitRole.LeadTail,
+                    1 => MM2PolicePursuitRole.LeftFlank,
+                    2 => MM2PolicePursuitRole.RightFlank,
+                    _ => MM2PolicePursuitRole.AheadIntercept
+                };
+            }
+        }
+
         private void StepPursuit(MM2PoliceAgent cop, float dt)
         {
             if (cop.TargetTransform == null)
@@ -685,7 +742,7 @@ namespace MM2.AI
             }
 
             // Determine pursuit waypoint:
-            // When within 48m, aim directly for an intercept point ahead of the target.
+            // When within 48m, aim for a role-coordinated intercept/flank point around the target.
             // When farther than 48m, route along the .bai road network toward the target's nearest intersection.
             Vector3 steerGoal = targetPos;
             float desiredSpeed = cop.MaxPursuitSpeed;
@@ -693,15 +750,56 @@ namespace MM2.AI
             if (distToTarget <= 48f)
             {
                 Vector3 targetVel = cop.TargetRigidbody != null ? cop.TargetRigidbody.linearVelocity : Vector3.zero;
+                float targetSpeed = new Vector3(targetVel.x, 0f, targetVel.z).magnitude;
+                Vector3 targetFwd = targetSpeed > 2.5f
+                    ? new Vector3(targetVel.x, 0f, targetVel.z).normalized
+                    : new Vector3(cop.TargetTransform.forward.x, 0f, cop.TargetTransform.forward.z).normalized;
+                if (targetFwd.sqrMagnitude < 0.001f) targetFwd = Vector3.forward;
+                Vector3 targetRight = Vector3.Cross(Vector3.up, targetFwd).normalized;
+
                 float leadMax = isCrashCourse ? 0.35f : 0.75f;
                 float leadTime = Mathf.Clamp(distToTarget / Mathf.Max(15f, cop.MaxPursuitSpeed), 0.08f, leadMax);
                 steerGoal = targetPos + targetVel * leadTime;
+
+                // Apply coordinated multi-cop formation offset so pursuers fan out and box in the target
+                // instead of piling onto the exact same rear bumper point.
+                float flankWeight = Mathf.InverseLerp(6.5f, 16f, distToTarget);
+                switch (cop.PursuitRole)
+                {
+                    case MM2PolicePursuitRole.LeftFlank:
+                        steerGoal += (-targetRight * (3.2f * flankWeight) + targetFwd * (2.2f * flankWeight));
+                        break;
+                    case MM2PolicePursuitRole.RightFlank:
+                        steerGoal += (targetRight * (3.2f * flankWeight) + targetFwd * (2.2f * flankWeight));
+                        break;
+                    case MM2PolicePursuitRole.AheadIntercept:
+                        if (targetSpeed > 5.5f && distToTarget > 12f)
+                        {
+                            float interceptLead = Mathf.Min(24f, targetSpeed * 1.15f);
+                            steerGoal = targetPos + targetFwd * interceptLead;
+                        }
+                        break;
+                }
+
+                // Gentle cop-to-cop separation so nearby cruisers don't grind doors while closing in
+                for (int i = 0; i < activeCops.Count; i++)
+                {
+                    MM2PoliceAgent otherCop = activeCops[i];
+                    if (otherCop == null || otherCop == cop || otherCop.State != MM2PoliceState.Pursuit) continue;
+                    Vector3 away = copPos - otherCop.transform.position;
+                    away.y = 0f;
+                    float sqrD = away.sqrMagnitude;
+                    if (sqrD > 0.01f && sqrD < 6.2f * 6.2f)
+                    {
+                        float d = Mathf.Sqrt(sqrD);
+                        steerGoal += (away / d) * ((6.2f - d) * 0.9f);
+                    }
+                }
 
                 if (isCrashCourse && distToTarget < 28f)
                 {
                     // Pace closing speed relative to the player in Crash Course so pursuers don't
                     // slam into a slow or cornering player at 2-3x the player's current speed
-                    float targetSpeed = targetVel.magnitude;
                     float maxClosingBonus = Mathf.Lerp(3.5f, 7.5f, Mathf.Clamp01(distToTarget / 28f));
                     desiredSpeed = Mathf.Min(desiredSpeed, Mathf.Max(10.5f, targetSpeed + maxClosingBonus));
                 }
@@ -828,24 +926,33 @@ namespace MM2.AI
             toGoal.y = 0f;
             Vector3 desiredDir = toGoal.sqrMagnitude > 0.01f ? toGoal.normalized : horizFwd;
 
-            // Cast left/right/center feelers to avoid static walls/buildings
+            // Cast left/right/center feelers to avoid static walls/buildings AND non-target traffic vehicles
             Vector3 rayOrigin = pos + Vector3.up * 0.65f + horizFwd * cop.HalfLength;
             float feelerDist = Mathf.Clamp(6f + Mathf.Max(0f, cop.CurrentSpeed) * 0.45f, 6f, 18f);
             Vector3 leftRayDir = Quaternion.Euler(0f, -22f, 0f) * horizFwd;
             Vector3 rightRayDir = Quaternion.Euler(0f, 22f, 0f) * horizFwd;
 
-            bool hitCenter = Physics.Raycast(rayOrigin, horizFwd, out RaycastHit centerHit, 3.2f) && centerHit.rigidbody == null && centerHit.normal.y < 0.35f;
-            bool hitLeft = Physics.Raycast(rayOrigin, leftRayDir, out RaycastHit leftHit, feelerDist) && leftHit.rigidbody == null && leftHit.normal.y < 0.35f;
-            bool hitRight = Physics.Raycast(rayOrigin, rightRayDir, out RaycastHit rightHit, feelerDist) && rightHit.rigidbody == null && rightHit.normal.y < 0.35f;
+            bool hitCenter = Physics.Raycast(rayOrigin, horizFwd, out RaycastHit centerHit, 3.4f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore) &&
+                IsPursuitObstacleHit(cop, centerHit);
+            bool hitLeft = Physics.Raycast(rayOrigin, leftRayDir, out RaycastHit leftHit, feelerDist, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore) &&
+                IsPursuitObstacleHit(cop, leftHit);
+            bool hitRight = Physics.Raycast(rayOrigin, rightRayDir, out RaycastHit rightHit, feelerDist, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore) &&
+                IsPursuitObstacleHit(cop, rightHit);
 
-            if (hitCenter)
+            Vector3 actualHorizVel = new Vector3(cop.Body.linearVelocity.x, 0f, cop.Body.linearVelocity.z);
+            bool wedgedStuck = desiredSpeed > 6f && actualHorizVel.sqrMagnitude < 1.2f * 1.2f && cop.ImpactRecoveryTimer <= 0f;
+
+            if (hitCenter || wedgedStuck)
             {
-                cop.StuckTimer += dt * 2.5f;
-                if (cop.StuckTimer > 0.8f)
+                cop.StuckTimer += dt * (hitCenter ? 2.5f : 1.0f);
+                if (cop.StuckTimer > 1.15f)
                 {
                     cop.StuckTimer = 0f;
-                    cop.ReverseRecoveryTimer = 1.15f;
-                    cop.ReverseSteerSign = (rng.Next(2) == 0) ? 1f : -1f;
+                    cop.ReverseRecoveryTimer = 1.20f;
+                    if (hitLeft && !hitRight) cop.ReverseSteerSign = -1f;
+                    else if (hitRight && !hitLeft) cop.ReverseSteerSign = 1f;
+                    else if (hitLeft && hitRight) cop.ReverseSteerSign = leftHit.distance < rightHit.distance ? -1f : 1f;
+                    else cop.ReverseSteerSign = (rng.Next(2) == 0) ? 1f : -1f;
                     return;
                 }
             }
@@ -855,9 +962,10 @@ namespace MM2.AI
             }
 
             float steerBias = 0f;
-            if (hitLeft && !hitRight) steerBias = 0.65f;
-            else if (hitRight && !hitLeft) steerBias = -0.65f;
-            else if (hitLeft && hitRight) steerBias = (leftHit.distance < rightHit.distance) ? 0.85f : -0.85f;
+            if (hitLeft && !hitRight) steerBias = 0.72f;
+            else if (hitRight && !hitLeft) steerBias = -0.72f;
+            else if (hitLeft && hitRight) steerBias = (leftHit.distance < rightHit.distance) ? 0.90f : -0.90f;
+            else if (hitCenter) steerBias = (rng.Next(2) == 0) ? 0.85f : -0.85f;
 
             float signedAngle = Vector3.SignedAngle(horizFwd, desiredDir, Vector3.up);
             float steerInput = Mathf.Clamp(signedAngle / 35f + steerBias, -1f, 1f);
@@ -903,6 +1011,28 @@ namespace MM2.AI
             finalVel.y += Mathf.Clamp((targetY - pos.y) * 14f, -14f, 14f);
             cop.Body.linearVelocity = finalVel;
             cop.Body.angularVelocity = Vector3.zero;
+        }
+
+        private static bool IsPursuitObstacleHit(MM2PoliceAgent cop, RaycastHit hit)
+        {
+            if (hit.collider == null) return false;
+            if (hit.rigidbody == null)
+            {
+                // Static walls, buildings, bridge piers (ignore flat road surfaces)
+                return hit.normal.y < 0.35f;
+            }
+
+            if (hit.rigidbody == cop.Body) return false;
+            if (cop.TargetTransform != null &&
+                (hit.rigidbody.transform == cop.TargetTransform || hit.transform.IsChildOf(cop.TargetTransform)))
+            {
+                return false;
+            }
+
+            // Avoid ambient traffic cars, buses, and fellow cruisers rather than plowing straight into them
+            if (hit.rigidbody.GetComponent<MM2AmbientVehicleAgent>() != null) return true;
+            if (hit.rigidbody.GetComponent<MM2PoliceAgent>() != null) return true;
+            return false;
         }
 
         /// <summary>
