@@ -48,6 +48,4 @@
 
 ---
 
-## Third-Party Open Source Notices
-
-* **Open Sans Font Family (v3.003):** Copyright 2020 The Open Sans Project Authors (`https://github.com/googlefonts/opensans`), licensed under the **SIL Open Font License, Version 1.1** (`Assets/Resources/Fonts/OFL.txt` and `THIRD_PARTY_NOTICES.md`).
+For third-party open-source attributions and license texts, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
