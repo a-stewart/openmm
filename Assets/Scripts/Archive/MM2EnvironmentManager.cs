@@ -333,6 +333,75 @@ namespace MM2.Archive
             mgr.ApplyEnvironment(mapName, todIdx, weathIdx, showBanner);
         }
 
+        /// <summary>
+        /// Applies 4K-friendly URP pipeline settings and syncs the opt-in SSAO renderer feature
+        /// with `MM2GameSession.EnableSsao` (default false).
+        ///
+        /// Intentionally disabled URP features (see also `PC_RPAsset.asset` &amp; `PC_Renderer.asset`
+        /// and `AGENTS.md` for re-enabling instructions if future shaders require them):
+        /// - `supportsCameraDepthTexture = false`: No shaders currently sample `_CameraDepthTexture`;
+        ///   disabling removes a full-resolution depth copy pass every frame.
+        /// - `supportsCameraOpaqueTexture = false`: No shaders currently sample `_CameraOpaqueTexture`
+        ///   (no refractive distortion); disabling removes a full-resolution color copy pass every frame.
+        /// - `supportsHDR = false`: Open Madness renders LDR textures without HDR bloom or HDR display
+        ///   output; disabling halves 4K color-buffer memory bandwidth (`RGBA8` vs `RGBA16F`).
+        /// - `PC_Renderer.asset` `m_RenderingMode = 0` (Standard Forward instead of Forward+): avoids
+        ///   clustered light-binning overhead when only directional + a few local lights are active.
+        /// - `ScreenSpaceAmbientOcclusion`: Full-res DepthNormals SSAO is very costly at 4K and adds a
+        ///   full-scene DepthNormals prepass; gated behind `MM2GameSession.EnableSsao` (default off).
+        /// </summary>
+        public static void ApplyUrpPerformanceSettings()
+        {
+            bool enableSsao = MM2GameSession.EnableSsao;
+            ApplyUrpSettingsToAsset(QualitySettings.renderPipeline as UniversalRenderPipelineAsset, enableSsao);
+            if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset gUrp &&
+                gUrp != QualitySettings.renderPipeline)
+            {
+                ApplyUrpSettingsToAsset(gUrp, enableSsao);
+            }
+        }
+
+        private static void ApplyUrpSettingsToAsset(UniversalRenderPipelineAsset urp, bool enableSsao)
+        {
+            if (urp == null) return;
+
+            // Disabled for 4K fillrate/bandwidth savings — no shaders currently read these textures
+            // or rely on HDR bloom. Re-enable if adding depth-fade water/particles, refraction, or HDR bloom.
+            urp.supportsCameraDepthTexture = false;
+            urp.supportsCameraOpaqueTexture = false;
+            urp.supportsHDR = false;
+
+            ReadOnlySpan<ScriptableRendererData> renderers = urp.rendererDataList;
+            for (int r = 0; r < renderers.Length; r++)
+            {
+                ScriptableRendererData rd = renderers[r];
+                if (rd == null || rd.rendererFeatures == null) continue;
+
+                bool changed = false;
+                var features = rd.rendererFeatures;
+                for (int f = 0; f < features.Count; f++)
+                {
+                    ScriptableRendererFeature feat = features[f];
+                    if (feat == null) continue;
+                    string fName = feat.name ?? string.Empty;
+                    string tName = feat.GetType().Name;
+                    if (fName.IndexOf("AmbientOcclusion", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        tName.IndexOf("AmbientOcclusion", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        if (feat.isActive != enableSsao)
+                        {
+                            feat.SetActive(enableSsao);
+                            changed = true;
+                        }
+                    }
+                }
+                if (changed)
+                {
+                    rd.SetDirty();
+                }
+            }
+        }
+
         private void Awake()
         {
             if (Instance != null && Instance != this)
@@ -341,6 +410,7 @@ namespace MM2.Archive
                 return;
             }
             Instance = this;
+            ApplyUrpPerformanceSettings();
             EnsureAudioSources();
         }
 

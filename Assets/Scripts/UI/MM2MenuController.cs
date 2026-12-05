@@ -220,6 +220,7 @@ namespace MM2.UI
         public bool ShowFpsCounter = false;
         public bool EnableDebugMode = false;
         public bool EnableVehicleReflections = false;
+        public bool EnableSsao = false; // Disabled by default for 4K GPU performance (see PC_Renderer.asset & AGENTS.md)
         public int RoomVisibilityMode = 1; // 0 = Visible CPVS Rooms (MM2 Default), 1 = 2 Hops (Extended), 2 = 3 Hops, 3 = Full Map
         public int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
         public int InputDevice = 0; // 0 = Keyboard, 1 = Controller, 2 = Racing Wheel
@@ -267,6 +268,7 @@ namespace MM2.UI
         public static bool ShowFpsCounter = false;
         public static bool EnableDebugMode = false;
         public static bool EnableVehicleReflections = false;
+        public static bool EnableSsao = false; // Disabled by default for 4K GPU performance
         public static int RoomVisibilityMode = 1; // 0 = Visible CPVS Rooms (MM2 Default), 1 = 2 Hops (Extended), 2 = 3 Hops, 3 = Full Map
         public static int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
         public static int InputDevice = 0; // 0 = Keyboard, 1 = Controller, 2 = Racing Wheel
@@ -367,6 +369,7 @@ namespace MM2.UI
                         ShowFpsCounter = data.ShowFpsCounter;
                         EnableDebugMode = data.EnableDebugMode;
                         EnableVehicleReflections = data.EnableVehicleReflections;
+                        EnableSsao = data.EnableSsao;
                         RoomVisibilityMode = Mathf.Clamp(data.RoomVisibilityMode, 0, 3);
                         PhysicsEngine = Mathf.Clamp(data.PhysicsEngine, 0, 1);
                         InputDevice = Mathf.Clamp(data.InputDevice, 0, 2);
@@ -414,6 +417,8 @@ namespace MM2.UI
             {
                 SaveSettings();
             }
+
+            MM2EnvironmentManager.ApplyUrpPerformanceSettings();
         }
 
         public static void SaveSettings()
@@ -432,6 +437,7 @@ namespace MM2.UI
                     ShowFpsCounter = ShowFpsCounter,
                     EnableDebugMode = EnableDebugMode,
                     EnableVehicleReflections = EnableVehicleReflections,
+                    EnableSsao = EnableSsao,
                     RoomVisibilityMode = Mathf.Clamp(RoomVisibilityMode, 0, 3),
                     PhysicsEngine = Mathf.Clamp(PhysicsEngine, 0, 1),
                     InputDevice = Mathf.Clamp(InputDevice, 0, 2),
@@ -2508,6 +2514,7 @@ namespace MM2.UI
         private Image imgFpsCheckboxBox;
         private Image imgDebugCheckboxBox;
         private Image imgVehicleReflectionsCheckboxBox;
+        private Image imgSsaoCheckboxBox;
         private Text txtOptionsBottomHelp;
         private Text txtVideoOptionsBottomHelp;
         private Text txtControllerOptionsBottomHelp;
@@ -6107,16 +6114,16 @@ namespace MM2.UI
             Color32 navyHeading = new Color32(8, 16, 84, 255);
 
             // 1. Upper-Left Visual Toggles Box (inspired by original MM2 Graphics Options left panel)
-            GameObject leftTogglesBox = CreateSlicedBox("Box_VideoLeftToggles", parent, spBoxBlack9, 118f, 132f, 688f, 326f);
+            GameObject leftTogglesBox = CreateSlicedBox("Box_VideoLeftToggles", parent, spBoxBlack9, 118f, 132f, 688f, 344f);
 
             CreateShadowLabel(
                 "Lbl_VideoTogglesTitle",
                 leftTogglesBox.transform,
                 "Visual Effects & HUD",
                 24f,
-                18f,
+                14f,
                 640f,
-                42f,
+                40f,
                 30,
                 TextAnchor.MiddleLeft,
                 headerBlue,
@@ -6125,7 +6132,7 @@ namespace MM2.UI
 
             // 1a. Glossy Vehicle Reflections
             GameObject reflChkRow = CreateUIObject("Row_ToggleVehicleReflections", leftTogglesBox.transform);
-            SetTopLeftRect(reflChkRow.GetComponent<RectTransform>(), 24f, 76f, 640f, 64f);
+            SetTopLeftRect(reflChkRow.GetComponent<RectTransform>(), 24f, 66f, 640f, 58f);
             Image reflRowHit = reflChkRow.AddComponent<Image>();
             reflRowHit.color = new Color(0f, 0f, 0f, 0f);
 
@@ -6134,9 +6141,9 @@ namespace MM2.UI
                 reflChkRow.transform,
                 MM2GameSession.EnableVehicleReflections ? spCheckboxCheckedGreen : spCheckboxUnchecked,
                 0f,
-                6f,
-                52f,
-                52f
+                5f,
+                48f,
+                48f
             );
             imgVehicleReflectionsCheckboxBox.raycastTarget = false;
 
@@ -6144,11 +6151,11 @@ namespace MM2.UI
                 "Lbl_VehicleReflectionsCheckbox",
                 reflChkRow.transform,
                 "VEHICLE REFLECTIONS",
-                70f,
-                4f,
-                560f,
-                56f,
-                32,
+                66f,
+                3f,
+                564f,
+                52f,
+                30,
                 TextAnchor.MiddleLeft,
                 Color.white
             );
@@ -6161,9 +6168,47 @@ namespace MM2.UI
                 ToggleVehicleReflections();
             });
 
-            // 1b. Live 3D UI Background
+            // 1b. Screen-Space Ambient Occlusion (SSAO) — opt-in, defaults to OFF for high 4K FPS
+            GameObject ssaoChkRow = CreateUIObject("Row_ToggleSsao", leftTogglesBox.transform);
+            SetTopLeftRect(ssaoChkRow.GetComponent<RectTransform>(), 24f, 132f, 640f, 58f);
+            Image ssaoRowHit = ssaoChkRow.AddComponent<Image>();
+            ssaoRowHit.color = new Color(0f, 0f, 0f, 0f);
+
+            imgSsaoCheckboxBox = CreateSpriteImage(
+                "Box_SsaoCheckbox",
+                ssaoChkRow.transform,
+                MM2GameSession.EnableSsao ? spCheckboxCheckedGreen : spCheckboxUnchecked,
+                0f,
+                5f,
+                48f,
+                48f
+            );
+            imgSsaoCheckboxBox.raycastTarget = false;
+
+            CreateShadowLabel(
+                "Lbl_SsaoCheckbox",
+                ssaoChkRow.transform,
+                "AMBIENT OCCLUSION (SSAO)",
+                66f,
+                3f,
+                564f,
+                52f,
+                30,
+                TextAnchor.MiddleLeft,
+                Color.white
+            );
+
+            Button ssaoChkBtn = ssaoChkRow.AddComponent<Button>();
+            ssaoChkBtn.targetGraphic = ssaoRowHit;
+            ssaoChkBtn.onClick.AddListener(() =>
+            {
+                CloseActiveDropdown();
+                ToggleSsao();
+            });
+
+            // 1c. Live 3D UI Background
             GameObject chkRow = CreateUIObject("Row_ToggleLiveUI", leftTogglesBox.transform);
-            SetTopLeftRect(chkRow.GetComponent<RectTransform>(), 24f, 152f, 640f, 64f);
+            SetTopLeftRect(chkRow.GetComponent<RectTransform>(), 24f, 198f, 640f, 58f);
             Image rowHit = chkRow.AddComponent<Image>();
             rowHit.color = new Color(0f, 0f, 0f, 0f);
 
@@ -6172,9 +6217,9 @@ namespace MM2.UI
                 chkRow.transform,
                 MM2GameSession.EnableLiveMenuBackground ? spCheckboxCheckedGreen : spCheckboxUnchecked,
                 0f,
-                6f,
-                52f,
-                52f
+                5f,
+                48f,
+                48f
             );
             imgLiveUiCheckboxBox.raycastTarget = false;
             imgLiveUiCheckTick = null;
@@ -6184,11 +6229,11 @@ namespace MM2.UI
                 "Lbl_LiveUiCheckbox",
                 chkRow.transform,
                 "LIVE 3D UI BACKGROUND",
-                70f,
-                4f,
-                560f,
-                56f,
-                32,
+                66f,
+                3f,
+                564f,
+                52f,
+                30,
                 TextAnchor.MiddleLeft,
                 Color.white
             );
@@ -6201,9 +6246,9 @@ namespace MM2.UI
                 ToggleLiveUiBackground();
             });
 
-            // 1c. Show FPS Counter
+            // 1d. Show FPS Counter
             GameObject fpsChkRow = CreateUIObject("Row_ToggleFpsCounter", leftTogglesBox.transform);
-            SetTopLeftRect(fpsChkRow.GetComponent<RectTransform>(), 24f, 228f, 640f, 64f);
+            SetTopLeftRect(fpsChkRow.GetComponent<RectTransform>(), 24f, 264f, 640f, 58f);
             Image fpsRowHit = fpsChkRow.AddComponent<Image>();
             fpsRowHit.color = new Color(0f, 0f, 0f, 0f);
 
@@ -6212,9 +6257,9 @@ namespace MM2.UI
                 fpsChkRow.transform,
                 MM2GameSession.ShowFpsCounter ? spCheckboxCheckedGreen : spCheckboxUnchecked,
                 0f,
-                6f,
-                52f,
-                52f
+                5f,
+                48f,
+                48f
             );
             imgFpsCheckboxBox.raycastTarget = false;
 
@@ -6222,11 +6267,11 @@ namespace MM2.UI
                 "Lbl_FpsCheckbox",
                 fpsChkRow.transform,
                 "SHOW FPS COUNTER",
-                70f,
-                4f,
-                560f,
-                56f,
-                32,
+                66f,
+                3f,
+                564f,
+                52f,
+                30,
                 TextAnchor.MiddleLeft,
                 Color.white
             );
@@ -6241,8 +6286,8 @@ namespace MM2.UI
 
             // 2. Mid-Left Scrollable Description Box
             float infoBoxW = 688f;
-            float infoBoxH = 360f;
-            GameObject infoBox = CreateSlicedBox("Box_VideoInfo", parent, spBoxBlack9, 118f, 480f, infoBoxW, infoBoxH);
+            float infoBoxH = 348f;
+            GameObject infoBox = CreateSlicedBox("Box_VideoInfo", parent, spBoxBlack9, 118f, 492f, infoBoxW, infoBoxH);
             bool prevInfoSuppress = suppressResponsiveRegistration;
             suppressResponsiveRegistration = true;
             try
@@ -6262,6 +6307,7 @@ namespace MM2.UI
                     "• Window Mode: Switch between Fullscreen Window, Exclusive Fullscreen, or Windowed.\n\n" +
                     "• Culling Depth: Controls recursive CPVS room culling depth (MM2 default, 2–3 hops, or Full Map).\n\n" +
                     "• Vehicle Reflections: Enables sky-horizon reflection cubemaps and clearcoat paint shine.\n\n" +
+                    "• Ambient Occlusion (SSAO): Adds soft contact shading in corners and crevices (off by default for maximum 4K frame rate).\n\n" +
                     "• Live 3D UI Background: Renders a live 3D city flyover behind the menu screens.\n\n" +
                     "• Show FPS Counter: Displays a real-time frame rate counter in the top-right corner during gameplay.";
 
@@ -7685,6 +7731,17 @@ namespace MM2.UI
                 : "Glossy vehicle reflections disabled (saved to settings.json).");
         }
 
+        private void ToggleSsao()
+        {
+            MM2GameSession.EnableSsao = !MM2GameSession.EnableSsao;
+            MM2GameSession.SaveSettings();
+            MM2EnvironmentManager.ApplyUrpPerformanceSettings();
+            RefreshOptionsUI();
+            SetVideoOptionsStatus(MM2GameSession.EnableSsao
+                ? "Ambient Occlusion (SSAO) enabled (saved to settings.json)."
+                : "Ambient Occlusion (SSAO) disabled for higher frame rate (saved to settings.json).");
+        }
+
         private void CycleRoomVisibility(int dir)
         {
             SetRoomVisibilityIndex((idxRoomVisibility + dir + roomVisibilityLabels.Length) % roomVisibilityLabels.Length);
@@ -7785,6 +7842,10 @@ namespace MM2.UI
             {
                 imgVehicleReflectionsCheckboxBox.sprite = MM2GameSession.EnableVehicleReflections ? spCheckboxCheckedGreen : spCheckboxUnchecked;
             }
+            if (imgSsaoCheckboxBox != null)
+            {
+                imgSsaoCheckboxBox.sprite = MM2GameSession.EnableSsao ? spCheckboxCheckedGreen : spCheckboxUnchecked;
+            }
 
             if (txtOptionsHubSummary != null)
             {
@@ -7811,7 +7872,7 @@ namespace MM2.UI
                     $"• Display: {dispText}\n" +
                     $"• Resolution: {resText} ({winText})\n" +
                     $"• Culling Depth: {visText}\n" +
-                    $"• Reflections: {(MM2GameSession.EnableVehicleReflections ? "On" : "Off")}   •   Live UI: {(MM2GameSession.EnableLiveMenuBackground ? "On" : "Off")}   •   FPS: {(MM2GameSession.ShowFpsCounter ? "On" : "Off")}\n\n" +
+                    $"• Reflections: {(MM2GameSession.EnableVehicleReflections ? "On" : "Off")}   •   SSAO: {(MM2GameSession.EnableSsao ? "On" : "Off")}   •   Live UI: {(MM2GameSession.EnableLiveMenuBackground ? "On" : "Off")}   •   FPS: {(MM2GameSession.ShowFpsCounter ? "On" : "Off")}\n\n" +
                     $"CONTROLLER OPTIONS\n" +
                     $"• Device: {ctrlText}\n" +
                     $"• Sensitivity: {MM2GameSession.SteeringSensitivity}%   •   Dead Zone: {MM2GameSession.ControllerDeadZone}%\n\n" +
