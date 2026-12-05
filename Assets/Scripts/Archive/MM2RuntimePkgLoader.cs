@@ -82,12 +82,17 @@ namespace MM2.Archive
         private static readonly Dictionary<string, Material> MaterialCache =
             new Dictionary<string, Material>(StringComparer.OrdinalIgnoreCase);
 
-        private static readonly string[] ExtraVehicleBodyChunks =
+        private static readonly string[] StaticExtraVehicleBodyChunks =
+        {
+            "FNDR0_H", "FNDR1_H",
+            "EXHAUST0_H", "EXHAUST1_H"
+        };
+
+        private static readonly string[] DetachableVehicleBodyChunks =
         {
             "BREAK0_H", "BREAK1_H", "BREAK2_H", "BREAK3_H",
             "BREAK01_H", "BREAK03_H", "BREAK12_H", "BREAK23_H",
-            "FNDR0_H", "FNDR1_H",
-            "EXHAUST0_H", "EXHAUST1_H"
+            "SRN0_H", "SRN1_H", "SRN2_H", "SRN3_H"
         };
 
         public static bool HasMm2PkgModel(string baseName)
@@ -1076,7 +1081,8 @@ namespace MM2.Archive
             out Vector3 posFR,
             out Vector3 posRL,
             out Vector3 posRR,
-            out float wheelRadius
+            out float wheelRadius,
+            bool buildDetachableParts = false
         )
         {
             bodyMeshRoot = null;
@@ -1096,11 +1102,11 @@ namespace MM2.Archive
                 return false;
             }
 
-            // 1. Collect BODY_H + attached vehicle sub-parts (mirrors, fenders, bumpers, lights, etc.)
+            // 1. Collect BODY_H + non-detachable attached vehicle sub-parts (fenders, exhausts)
             var bodyChunksWithOffsets = new List<(List<PkgSection> sections, Vector3 ageOffset)>();
             bodyChunksWithOffsets.Add((pkg.GeometryChunks["BODY_H"], Vector3.zero));
 
-            foreach (string extraChunk in ExtraVehicleBodyChunks)
+            foreach (string extraChunk in StaticExtraVehicleBodyChunks)
             {
                 if (pkg.GeometryChunks.TryGetValue(extraChunk, out List<PkgSection> extraSections))
                 {
@@ -1108,6 +1114,23 @@ namespace MM2.Archive
                     MtxData mtx = ReadMtx(baseName, mtxSuffix);
                     Vector3 offset = mtx.IsValid ? mtx.Position : Vector3.zero;
                     bodyChunksWithOffsets.Add((extraSections, offset));
+                }
+            }
+
+            // When detachable sub-parts aren't needed (ambient traffic, parked cars, cops), merge BREAK*_H
+            // directly into Body_Mesh to save dozens of extra MeshRenderer draw calls per frame.
+            if (!buildDetachableParts)
+            {
+                foreach (string extraChunk in DetachableVehicleBodyChunks)
+                {
+                    if (extraChunk.StartsWith("SRN", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (pkg.GeometryChunks.TryGetValue(extraChunk, out List<PkgSection> extraSections))
+                    {
+                        string mtxSuffix = extraChunk.Substring(0, extraChunk.Length - 2);
+                        MtxData mtx = ReadMtx(baseName, mtxSuffix);
+                        Vector3 offset = mtx.IsValid ? mtx.Position : Vector3.zero;
+                        bodyChunksWithOffsets.Add((extraSections, offset));
+                    }
                 }
             }
 
@@ -1120,6 +1143,12 @@ namespace MM2.Archive
                 remapDamageTextures: true
             );
             bodyMeshRoot = bodyGo.transform;
+
+            // 1b. Build detachable breakable sub-parts (bumpers, mirrors, spoilers, roof lightbars) as separate child objects
+            if (buildDetachableParts)
+            {
+                BuildDetachablePartsHierarchy(baseName, pkg, paintjobIndex, targetParent);
+            }
 
             // 2. Build 4 Primary Wheels (plus extra axles WHL4/WHL5 if 6-wheeler)
             GameObject wheelsRoot = new GameObject("VisualWheels");
@@ -1305,6 +1334,80 @@ namespace MM2.Archive
             }
 
             return wheelPivot.transform;
+        }
+
+        private static void BuildDetachablePartsHierarchy(
+            string baseName,
+            ParsedPkg pkg,
+            int paintjobIndex,
+            Transform targetParent)
+        {
+            if (pkg == null || targetParent == null) return;
+
+            GameObject detachRoot = null;
+            int partIndex = 0;
+
+            for (int i = 0; i < DetachableVehicleBodyChunks.Length; i++)
+            {
+                string chunkName = DetachableVehicleBodyChunks[i];
+                if (!pkg.GeometryChunks.TryGetValue(chunkName, out List<PkgSection> sections) ||
+                    sections == null || sections.Count == 0)
+                {
+                    continue;
+                }
+
+                if (detachRoot == null)
+                {
+                    detachRoot = new GameObject("DetachableParts");
+                    detachRoot.transform.SetParent(targetParent, false);
+                    detachRoot.transform.localPosition = Vector3.zero;
+                    detachRoot.transform.localRotation = Quaternion.identity;
+                }
+
+                string mtxSuffix = chunkName.Substring(0, chunkName.Length - 2);
+                MtxData mtx = ReadMtx(baseName, mtxSuffix);
+                Vector3 ageOffset = mtx.IsValid ? mtx.Position : Vector3.zero;
+
+                var chunkList = new List<(List<PkgSection> sections, Vector3 ageOffset)>
+                {
+                    (sections, ageOffset)
+                };
+
+                GameObject partGo = CreateChunkMeshObject(
+                    chunkName,
+                    detachRoot.transform,
+                    pkg,
+                    chunkList,
+                    paintjobIndex,
+                    remapDamageTextures: true
+                );
+
+                // Re-center vertices around the part's geometric center so physics tumbling pivots naturally
+                Vector3 localCenter = Vector3.zero;
+                MeshFilter mf = partGo.GetComponent<MeshFilter>();
+                if (mf != null && mf.sharedMesh != null)
+                {
+                    Mesh mesh = mf.sharedMesh;
+                    localCenter = mesh.bounds.center;
+                    if (localCenter.sqrMagnitude > 0.0001f)
+                    {
+                        Vector3[] verts = mesh.vertices;
+                        for (int v = 0; v < verts.Length; v++)
+                        {
+                            verts[v] -= localCenter;
+                        }
+                        mesh.vertices = verts;
+                        mesh.RecalculateBounds();
+                        partGo.transform.localPosition = localCenter;
+                    }
+                }
+
+                var detachComp = partGo.AddComponent<MM2.Vehicle.MM2DetachablePart>();
+                detachComp.ChunkName = chunkName;
+                detachComp.ZoneMask = MM2.Vehicle.MM2DetachablePart.InferZoneMask(chunkName, localCenter);
+                detachComp.BreakDamageThreshold01 = Mathf.Clamp(0.24f + (partIndex % 4) * 0.10f, 0.24f, 0.56f);
+                partIndex++;
+            }
         }
 
         private static GameObject CreateChunkMeshObject(

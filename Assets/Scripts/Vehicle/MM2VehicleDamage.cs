@@ -186,6 +186,7 @@ namespace MM2.Vehicle
         public void PrepareForReconfigure()
         {
             RestoreDetachedWheels(destroyIfOrphaned: true);
+            ReattachAllDetachableParts();
         }
 
         /// <summary>
@@ -204,6 +205,7 @@ namespace MM2.Vehicle
             _recentColliderHitTimes.Clear();
 
             RestoreDetachedWheels(destroyIfOrphaned: false);
+            ReattachAllDetachableParts();
 
             if (_playerCar != null && _hasSavedSuspension && _savedSuspensionDistance > 0.05f)
             {
@@ -666,6 +668,12 @@ namespace MM2.Vehicle
                 MM2CollisionEffects.EmitGlassShards(hitWorldPoint + hitWorldNormal * 0.12f, hitWorldNormal + preStepVelocity.normalized * 0.35f, effectiveSpeedMps * 0.7f, Mathf.RoundToInt(Mathf.Lerp(8f, 18f, impactSeverity01)), 0.30f);
             }
 
+            // Pop off localized detachable body parts (bumpers, spoilers, mirrors, lightbars) on strong hits
+            if (!isProp || impactSeverity01 >= 0.38f)
+            {
+                TryDetachPartsForImpact(hitWorldPoint, hitWorldNormal, hitZone, impactSeverity01);
+            }
+
             // Check if vehicle crossed into Heavy Damage (`MedDamage`)
             bool wasHeavy = IsHeavilyDamaged;
             IsHeavilyDamaged = CurrentDamage >= MedDamage || Damage01 >= 0.60f;
@@ -718,8 +726,9 @@ namespace MM2.Vehicle
             ActiveDamageZoneMask = MM2RuntimePaintjobBinder.DamageZoneAll;
             MM2RuntimePkgLoader.ApplyDamageZonesToHierarchy(transform, ActiveDamageZoneMask);
 
-            // Detach wheels so they pop off and roll/bounce away
+            // Detach wheels and any remaining breakable body parts so they pop off and tumble away
             DetachAllWheels();
+            DetachAllRemainingParts(lastHitWorldPoint);
 
             // Update smoke to thick black plume
             UpdateSmokeEmitters();
@@ -731,6 +740,76 @@ namespace MM2.Vehicle
             if (IsPlayerVehicle && MM2RaceManager.Instance != null)
             {
                 MM2RaceManager.Instance.TriggerPlayerTotaled(_playerCar);
+            }
+        }
+
+        private void TryDetachPartsForImpact(Vector3 hitWorldPoint, Vector3 hitWorldNormal, int hitZoneMask, float severity01)
+        {
+            Transform detachRoot = transform.Find("DetachableParts");
+            if (detachRoot == null) return;
+
+            MM2DetachablePart[] parts = detachRoot.GetComponentsInChildren<MM2DetachablePart>(false);
+            if (parts == null || parts.Length == 0) return;
+
+            Collider[] vehicleCols = GetComponentsInChildren<Collider>(true);
+            Vector3 carVel = GetPreStepVelocity();
+            int detachedThisHit = 0;
+
+            for (int i = 0; i < parts.Length; i++)
+            {
+                MM2DetachablePart part = parts[i];
+                if (part == null || part.IsDetached) continue;
+
+                bool zoneMatches = (part.ZoneMask & hitZoneMask) != 0;
+                float distToHit = Vector3.Distance(part.transform.position, hitWorldPoint);
+                bool closeDirectHit = distToHit <= 1.55f;
+
+                if (!zoneMatches && !closeDirectHit) continue;
+
+                bool hardLocalizedImpact = (closeDirectHit && severity01 >= 0.48f) || (zoneMatches && severity01 >= 0.62f);
+                bool cumulativeBreak = Damage01 >= part.BreakDamageThreshold01 && severity01 >= 0.25f;
+
+                if (hardLocalizedImpact || cumulativeBreak)
+                {
+                    part.Detach(carVel, hitWorldPoint, hitWorldNormal, severity01, vehicleCols);
+                    MM2CollisionEffects.EmitDebrisFlecks(part.transform.position, hitWorldNormal, carVel, Mathf.Max(0.35f, severity01));
+                    detachedThisHit++;
+                    if (detachedThisHit >= 2 && severity01 < 0.85f) break;
+                }
+            }
+        }
+
+        private void DetachAllRemainingParts(Vector3 lastHitWorldPoint)
+        {
+            Transform detachRoot = transform.Find("DetachableParts");
+            if (detachRoot == null) return;
+
+            MM2DetachablePart[] parts = detachRoot.GetComponentsInChildren<MM2DetachablePart>(false);
+            if (parts == null || parts.Length == 0) return;
+
+            Collider[] vehicleCols = GetComponentsInChildren<Collider>(true);
+            Vector3 carVel = GetPreStepVelocity();
+
+            for (int i = 0; i < parts.Length; i++)
+            {
+                MM2DetachablePart part = parts[i];
+                if (part == null || part.IsDetached) continue;
+
+                Vector3 outNormal = (part.transform.position - transform.position).normalized;
+                if (outNormal.sqrMagnitude < 0.01f) outNormal = Vector3.up;
+                part.Detach(carVel, lastHitWorldPoint, outNormal, 0.95f, vehicleCols);
+            }
+        }
+
+        private void ReattachAllDetachableParts()
+        {
+            Transform detachRoot = transform.Find("DetachableParts");
+            if (detachRoot == null) return;
+
+            MM2DetachablePart[] parts = detachRoot.GetComponentsInChildren<MM2DetachablePart>(true);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                if (parts[i] != null) parts[i].Reattach();
             }
         }
 

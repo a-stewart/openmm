@@ -1246,7 +1246,8 @@ namespace MM2.Vehicle
                     out Vector3 posFR,
                     out Vector3 posRL,
                     out Vector3 posRR,
-                    out float wheelRadius))
+                    out float wheelRadius,
+                    buildDetachableParts: true))
             {
                 spec.WheelPosFL = posFL;
                 spec.WheelPosFR = posFR;
@@ -1293,6 +1294,9 @@ namespace MM2.Vehicle
 
             Transform oldLights = car.transform.Find("VehicleLights");
             if (oldLights != null) Destroy(oldLights.gameObject);
+
+            Transform oldDetachable = car.transform.Find("DetachableParts");
+            if (oldDetachable != null) Destroy(oldDetachable.gameObject);
 
             PopulateVehicleVisuals(
                 car.transform,

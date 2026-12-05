@@ -358,7 +358,8 @@ namespace MM2.AI
                 out _,
                 out _,
                 out _,
-                out float wheelRadius))
+                out float wheelRadius,
+                buildDetachableParts: true))
             {
                 Destroy(oppGo);
                 return null;
