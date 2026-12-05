@@ -318,12 +318,10 @@ namespace MM2.AI
                 }
             }
 
-            float density01 = Mathf.Clamp01(MM2GameSession.TrafficDensity / 100f);
-            int maxCableCars = MM2GameSession.TrafficDensity <= 0
-                ? 4 // Always keep at least the 4 iconic SF line cable cars active even when ambient car density is 0
-                : Mathf.Clamp(Mathf.RoundToInt(Mathf.Lerp(4f, 10f, density01)), 4, spawnTracks.Count);
+            // Always spawn the full San Francisco cable car fleet independent of ambient car TrafficDensity
+            int maxCableCars = spawnTracks.Count;
 
-            for (int i = 0; i < maxCableCars && i < spawnTracks.Count; i++)
+            for (int i = 0; i < maxCableCars; i++)
             {
                 SpawnCableCar(i, spawnTracks[i].track, spawnTracks[i].startRatio);
             }
@@ -817,8 +815,9 @@ namespace MM2.AI
 
             Vector3[] ptsArray = loopPts.ToArray();
 
-            // Spawn 3 4-car Elevated "L" trains evenly spaced around the Chicago Loop
-            const int numElTrains = 3;
+            // Always spawn 4 4-car Elevated "L" trains evenly spaced around the Chicago Loop,
+            // completely independent of ambient car TrafficDensity.
+            const int numElTrains = 4;
             for (int t = 0; t < numElTrains; t++)
             {
                 SpawnTrainOnPolyline(

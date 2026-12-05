@@ -3492,10 +3492,13 @@ namespace MM2.Archive
                 }
                 bool isFountainSprayTex = string.Equals(tName, "36_water", StringComparison.OrdinalIgnoreCase);
                 bool addSecCollider = addCollider && !isWaterTex && !isFountainSprayTex;
-                // MM1 riverfront bridge approaches (e.g. cull1152_a2.bms at Wrigley Building) store coplanar
-                // upward road quads (+Y) and downward underpass-ceiling triangles (-Y) using the RINTER texture;
-                // backface-culling RINTER prevents the shadowed underside face from Z-fighting through the road.
-                bool cullBmsBackfaces = string.Equals(tName, "rinter", StringComparison.OrdinalIgnoreCase);
+                // MM1 city, landmark, and facade .bms meshes are authored with outward single-sided winding and
+                // routinely place back-to-back coplanar opposite-normal surfaces on the same plane (e.g. Wrigley
+                // Field interior brick cull174_h vs exterior white wall cull24_h2, freewaywall02/04 T_WALL02 front
+                // vs back faces at Z=-0.25, and riverfront bridge RINTER road decks vs underpass ceilings).
+                // Enable backface culling on solid opaque MM1 surfaces while GetOrCreateCityMaterial keeps foliage,
+                // railings, trusses, awnings, glass, and alpha-cutout textures double-sided.
+                bool cullBmsBackfaces = !isWaterTex && !isFountainSprayTex;
                 string bucketKey = cullBmsBackfaces ? (tName + BackfaceCulledBucketSuffix) : tName;
 
                 int vCount = sec.Positions.Count;
@@ -4551,6 +4554,12 @@ namespace MM2.Archive
             if (MM2ArchiveSystem.FileExists(sailboatPathset))
             {
                 MM2AmbientCityLife.SpawnMaritimePathset(sailboatPathset, maritimeRoot.transform, isFerryPathset: false, seed: maritimeSeed ^ 0x2468, waterLevelY: CityWaterLevel);
+            }
+
+            string mm1RiverBoatCsv = $"city/{spec.MapName}/anim_boat.csv";
+            if (MM2ArchiveSystem.FileExists(mm1RiverBoatCsv))
+            {
+                MM2AmbientCityLife.SpawnMm1RiverBoatsFromCsv(mm1RiverBoatCsv, maritimeRoot.transform, riverWaterLevelY: -5.0f, vesselCount: 2);
             }
             if (maritimeRoot.transform.childCount == 0)
             {

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 using UnityEngine;
 using MM2.Vehicle;
@@ -187,6 +188,95 @@ namespace MM2.Archive
                     phaseOffset: (float)(rng.NextDouble() * Mathf.PI * 2.0),
                     enableFerryAudio: isFerry);
 
+                spawned++;
+            }
+
+            return spawned;
+        }
+
+        /// <summary>
+        /// Spawns animated river vessels along an MM1 `city/<map>/anim_boat.csv` river spline
+        /// (e.g. Chicago River), ping-ponging cleanly along the water channel independent of TrafficDensity.
+        /// Gracefully skips if no compatible vessel model is present in the mounted archives.
+        /// </summary>
+        public static int SpawnMm1RiverBoatsFromCsv(
+            string virtualPath,
+            Transform parentRoot,
+            float riverWaterLevelY = -5.0f,
+            int vesselCount = 2)
+        {
+            if (parentRoot == null || string.IsNullOrEmpty(virtualPath)) return 0;
+            string csvText = MM2ArchiveSystem.ReadFileText(virtualPath);
+            if (string.IsNullOrEmpty(csvText)) return 0;
+
+            var pts = new List<Vector3>(32);
+            string[] lines = csvText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                if (line.Length == 0 || line[0] == '#') continue;
+                string[] cols = line.Split(',');
+                if (cols.Length < 3) continue;
+
+                if (float.TryParse(cols[0].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float x) &&
+                    float.TryParse(cols[1].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float y) &&
+                    float.TryParse(cols[2].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float z))
+                {
+                    Vector3 uPt = new Vector3(-x, riverWaterLevelY, z);
+                    if (pts.Count == 0 || (pts[pts.Count - 1] - uPt).sqrMagnitude > 0.25f)
+                    {
+                        pts.Add(uPt);
+                    }
+                }
+            }
+            if (pts.Count < 2) return 0;
+
+            var candidateModels = new List<string>(3);
+            if (MM2RuntimePkgLoader.HasMm2PkgModel("giz_tug01_l")) candidateModels.Add("giz_tug01_l");
+            if (MM2RuntimePkgLoader.HasMm2PkgModel("giz_watertaxi01_l")) candidateModels.Add("giz_watertaxi01_l");
+            if (MM2RuntimePkgLoader.HasMm2PkgModel("giz_carferry01_l")) candidateModels.Add("giz_carferry01_l");
+            if (candidateModels.Count == 0) return 0;
+
+            Vector3[] waypoints = pts.ToArray();
+            int spawned = 0;
+            int count = Mathf.Clamp(vesselCount, 1, 4);
+
+            for (int i = 0; i < count; i++)
+            {
+                string pkgName = candidateModels[i % candidateModels.Count];
+                GameObject vesselGo = new GameObject($"AmbientRiverVessel_{pkgName}_{i}");
+                vesselGo.transform.SetParent(parentRoot, false);
+
+                GameObject hullPivot = new GameObject("HullPivot");
+                hullPivot.transform.SetParent(vesselGo.transform, false);
+                hullPivot.transform.localPosition = Vector3.zero;
+                hullPivot.transform.localRotation = Quaternion.identity;
+
+                if (!MM2RuntimePkgLoader.BuildRuntimePropOrTrainVisuals(pkgName, 0, hullPivot.transform, out _))
+                {
+                    UnityEngine.Object.Destroy(vesselGo);
+                    continue;
+                }
+
+                Bounds b = ComputeLocalBounds(vesselGo.transform);
+                if (b.size.x > b.size.z * 1.4f)
+                {
+                    hullPivot.transform.localRotation = Quaternion.Euler(0f, 90f, 0f);
+                    b = ComputeLocalBounds(vesselGo.transform);
+                }
+
+                hullPivot.transform.localPosition = new Vector3(-b.center.x, -b.min.y - 0.30f, -b.center.z);
+
+                var mover = vesselGo.AddComponent<MM2MaritimeVessel>();
+                float phaseOffset = ((i + 0.25f) / count) * Mathf.PI * 2f;
+                mover.Initialize(
+                    waypoints,
+                    cruiseSpeedMs: 4.6f + i * 0.45f,
+                    bobAmplitude: 0.14f,
+                    rollAmplitudeDeg: 1.8f,
+                    phaseOffset: phaseOffset,
+                    enableFerryAudio: i == 0,
+                    forceOpenPingPong: true);
                 spawned++;
             }
 
@@ -557,7 +647,8 @@ namespace MM2.Archive
             float bobAmplitude,
             float rollAmplitudeDeg,
             float phaseOffset,
-            bool enableFerryAudio)
+            bool enableFerryAudio,
+            bool forceOpenPingPong = false)
         {
             waypoints = points;
             speedMs = Mathf.Max(0.5f, cruiseSpeedMs);
@@ -567,9 +658,9 @@ namespace MM2.Archive
 
             if (waypoints == null || waypoints.Length < 2) return;
 
-            // Treat >= 4-point routes (or routes whose ends are close) as closed loops; 2-3 point routes ping-pong smoothly
+            // Treat >= 4-point routes (or routes whose ends are close) as closed loops unless explicitly open ping-pong
             float endGap = Vector3.Distance(waypoints[0], waypoints[waypoints.Length - 1]);
-            closedLoop = waypoints.Length >= 4 || endGap < 45f;
+            closedLoop = !forceOpenPingPong && (waypoints.Length >= 4 || endGap < 45f);
 
             // Start staggered along the route so multiple vessels don't bunch up
             currentSeg = Mathf.FloorToInt((phaseOffset / (Mathf.PI * 2f)) * (waypoints.Length - 1));

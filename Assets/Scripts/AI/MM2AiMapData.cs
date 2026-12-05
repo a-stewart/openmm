@@ -1345,14 +1345,18 @@ namespace MM2.AI
                 bool isOneWay = twinPathId < 0;
                 bool hasTrafficLight = controlType == 1 || controlType == 3;
                 bool hasStopSign = controlType == 0;
+                // In MM1 .bai maps (e.g. Chicago), paths with nSw == 0 are off-road park/field/beach shortcuts
+                // (such as the diagonal Grant Park & Lincoln Park cut-throughs). Keep them available for race
+                // opponents and pursuing cops, but exclude them from ambient civilian street traffic.
+                bool allowAmbientTraffic = blockedFlag == 0 && nSw > 0;
 
                 BaiDirectedRoad road = CreateDirectedRoad(
-                    blockedFlag == 0 ? DirectedRoads.Count : (10000 + RaceDirectedRoads.Count),
+                    allowAmbientTraffic ? DirectedRoads.Count : (10000 + RaceDirectedRoads.Count),
                     pathId,
                     startIntersectionId,
                     endIntersectionId,
                     effectiveSpeed,
-                    blockedFlag == 0 ? densityMult : 0f,
+                    allowAmbientTraffic ? densityMult : 0f,
                     hasTrafficLight,
                     hasStopSign,
                     0f,
@@ -1365,7 +1369,7 @@ namespace MM2.AI
 
                 if (road.TotalLength > 0.5f)
                 {
-                    if (blockedFlag == 0)
+                    if (allowAmbientTraffic)
                     {
                         DirectedRoads.Add(road);
                         RaceDirectedRoads.Add(road);
