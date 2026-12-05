@@ -567,14 +567,18 @@ namespace MM2.Vehicle
 
         private void UpdateHornAndSirenInput()
         {
+            if (Time.timeScale < 0.01f) return;
+            var raceMgr = MM2.UI.MM2RaceManager.Instance;
+            if (raceMgr != null && raceMgr.IsRaceFinished) return;
+
             bool hornPressed = false;
             bool hornJustPressed = false;
 #if ENABLE_INPUT_SYSTEM
             var kb = Keyboard.current;
             if (kb != null)
             {
-                if (kb.hKey.isPressed) hornPressed = true;
-                if (kb.hKey.wasPressedThisFrame) hornJustPressed = true;
+                if (kb.hKey.isPressed || kb.enterKey.isPressed || kb.numpadEnterKey.isPressed) hornPressed = true;
+                if (kb.hKey.wasPressedThisFrame || kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame) hornJustPressed = true;
             }
             var gp = Gamepad.current;
             if (gp != null)
@@ -583,8 +587,8 @@ namespace MM2.Vehicle
                 if (gp.buttonWest.wasPressedThisFrame) hornJustPressed = true;
             }
 #else
-            if (Input.GetKey(KeyCode.H)) hornPressed = true;
-            if (Input.GetKeyDown(KeyCode.H)) hornJustPressed = true;
+            if (Input.GetKey(KeyCode.H) || Input.GetKey(KeyCode.Return) || Input.GetKey(KeyCode.KeypadEnter)) hornPressed = true;
+            if (Input.GetKeyDown(KeyCode.H) || Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) hornJustPressed = true;
 #endif
             if (controller.HasSirens)
             {

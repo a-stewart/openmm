@@ -4223,11 +4223,11 @@ namespace MM2.UI
                     "• Throttle / Brake & Reverse:   Up / Down Arrows  or  W / S\n" +
                     "• Steer Left / Right:           Left / Right Arrows  or  A / D\n" +
                     "• Handbrake:                    Spacebar\n" +
-                    "• Horn / Police Siren:          H\n" +
+                    "• Horn / Police Siren:          Enter  or  H\n" +
                     "• Headlights Toggle:            L\n" +
                     "• Cycle Camera View:            C  (Near Chase, Far Chase, Bumper, Pov/Dash)\n" +
-                    "• Look Back / Left / Right:     NumPad / Look Keys\n" +
-                    "• Toggle HUD / Minimap:         Tab / M\n" +
+                    "• Toggle Rear-View Mirror:      Backspace\n" +
+                    "• Minimap Toggle / Zoom / Mode: Tab (On/Off)  •  E (Zoom)  •  F (North / Car Heading)\n" +
                     "• Pause / Return to Menu:       Escape\n\n\n" +
                     "<size=28><color=#FFE818>THIRD-PARTY OPEN SOURCE NOTICES</color></size>\n" +
                     "<color=#4882EB>────────────────────────────────────────────────────────────────────────────────</color>\n" +

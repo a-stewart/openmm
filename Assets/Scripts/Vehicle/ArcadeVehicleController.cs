@@ -480,8 +480,8 @@ namespace MM2.Vehicle
                 if (!IsInputLocked && (VehicleDamage == null || !VehicleDamage.IsTotaled))
                 {
                     if (kb.lKey.wasPressedThisFrame) SetHeadlights(!headlightsOn);
-                    if (kb.eKey.wasPressedThisFrame || kb.leftShiftKey.wasPressedThisFrame) pendingShiftUp = true;
-                    if (kb.qKey.wasPressedThisFrame || kb.leftCtrlKey.wasPressedThisFrame) pendingShiftDown = true;
+                    if (kb.leftShiftKey.wasPressedThisFrame || kb.rightShiftKey.wasPressedThisFrame) pendingShiftUp = true;
+                    if (kb.qKey.wasPressedThisFrame || kb.leftCtrlKey.wasPressedThisFrame || kb.rightCtrlKey.wasPressedThisFrame) pendingShiftDown = true;
                 }
             }
 
@@ -505,8 +505,8 @@ namespace MM2.Vehicle
             if (!IsInputLocked && (VehicleDamage == null || !VehicleDamage.IsTotaled))
             {
                 if (Input.GetKeyDown(KeyCode.L)) SetHeadlights(!headlightsOn);
-                if (Input.GetKeyDown(KeyCode.E) || Input.GetKeyDown(KeyCode.LeftShift)) pendingShiftUp = true;
-                if (Input.GetKeyDown(KeyCode.Q) || Input.GetKeyDown(KeyCode.LeftControl)) pendingShiftDown = true;
+                if (Input.GetKeyDown(KeyCode.LeftShift) || Input.GetKeyDown(KeyCode.RightShift)) pendingShiftUp = true;
+                if (Input.GetKeyDown(KeyCode.Q) || Input.GetKeyDown(KeyCode.LeftControl) || Input.GetKeyDown(KeyCode.RightControl)) pendingShiftDown = true;
             }
 #endif
 

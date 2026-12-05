@@ -31,6 +31,7 @@ namespace MM2.UI
         [SerializeField] private RawImage digitTensRawImage;
         [SerializeField] private RawImage digitOnesRawImage;
 
+        [SerializeField] private GameObject minimapContainer;
         [SerializeField] private RawImage minimapRawImage;
         [SerializeField] private RectTransform playerArrowRect;
         [SerializeField] private RectTransform bottomLeftDashRect;
@@ -105,6 +106,8 @@ namespace MM2.UI
         private int manualGear = 1; // -1 = R, 0 = N, 1..5 = forward gears
         private int lastAutoGear = 1;
         private int zoomPresetIndex = 0;
+        private bool minimapVisible = true;
+        private bool minimapRotateWithCar = false;
         private float smoothedUnscaledDt = 1f / 60f;
         private float fpsDisplayUpdateTimer = 0f;
         private static readonly float[] ZoomMultipliers = { 1.0f, 1.75f, 3.0f };
@@ -311,7 +314,7 @@ namespace MM2.UI
 
             // --- BOTTOM-RIGHT MINIMAP CONTAINER ---
             // Matches tune/sf.mmHudMap & london.mmHudMap (Size 0.21 x 0.25 of screen in bottom-right corner)
-            GameObject minimapContainer = new GameObject("BottomRight_Minimap");
+            minimapContainer = new GameObject("BottomRight_Minimap");
             minimapContainer.transform.SetParent(canvasGo.transform, false);
             RectTransform mapRect = minimapContainer.AddComponent<RectTransform>();
             mapRect.anchorMin = new Vector2(1f, 0f);
@@ -1366,9 +1369,16 @@ namespace MM2.UI
                 BuildDebugOverlay(hudCanvas.GetComponent<RectTransform>());
             }
 
+            if (minimapContainer == null && hudCanvas != null)
+            {
+                Transform mapRootTf = hudCanvas.transform.Find("BottomRight_Minimap");
+                if (mapRootTf != null) minimapContainer = mapRootTf.gameObject;
+            }
+
             if (minimapRawImage == null && hudCanvas != null)
             {
-                minimapRawImage = hudCanvas.transform.Find("BottomRight_Minimap/Minimap_RenderView")?.GetComponent<RawImage>();
+                Transform mapViewTf = hudCanvas.transform.Find("BottomRight_Minimap/Minimap_RenderView");
+                if (mapViewTf != null) minimapRawImage = mapViewTf.GetComponent<RawImage>();
             }
 
             if (minimapRawImage != null &&
@@ -1495,30 +1505,53 @@ namespace MM2.UI
             {
                 hudCanvas.enabled = !menuOpen;
             }
-            if (minimapCamera != null && minimapCamera.enabled == menuOpen)
-            {
-                minimapCamera.enabled = !menuOpen;
-            }
             if (hudArrowCamera != null && hudArrowCamera.enabled == menuOpen)
             {
                 hudArrowCamera.enabled = !menuOpen;
             }
-            if (menuOpen) return;
+            if (menuOpen)
+            {
+                if (minimapCamera != null && minimapCamera.enabled) minimapCamera.enabled = false;
+                return;
+            }
 
             CheckCityChanged();
 
             ArcadeVehicleController car = FindActivePlayerCar();
             if (car == null) return;
 
-            if (WasMinimapZoomPressedThisFrame())
+            if (Time.timeScale >= 0.01f)
             {
-                zoomPresetIndex = (zoomPresetIndex + 1) % ZoomMultipliers.Length;
+                if (WasMinimapTogglePressedThisFrame())
+                {
+                    minimapVisible = !minimapVisible;
+                }
+                if (minimapVisible && WasMinimapZoomPressedThisFrame())
+                {
+                    zoomPresetIndex = (zoomPresetIndex + 1) % ZoomMultipliers.Length;
+                }
+                if (minimapVisible && WasMinimapOrientationPressedThisFrame())
+                {
+                    minimapRotateWithCar = !minimapRotateWithCar;
+                }
+            }
+
+            if (minimapContainer != null && minimapContainer.activeSelf != minimapVisible)
+            {
+                minimapContainer.SetActive(minimapVisible);
+            }
+            if (minimapCamera != null && minimapCamera.enabled != minimapVisible)
+            {
+                minimapCamera.enabled = minimapVisible;
             }
 
             UpdateSpeedAndTachometer(car);
             currentDamage01 = car.VehicleDamage != null ? car.VehicleDamage.Damage01 : 0f;
             UpdateDamageMeterUv(currentDamage01);
-            UpdateMinimapTransform(car);
+            if (minimapVisible)
+            {
+                UpdateMinimapTransform(car);
+            }
             UpdateRaceHud(car);
             UpdateDebugOverlay(car);
         }
@@ -2389,12 +2422,12 @@ namespace MM2.UI
 #if ENABLE_INPUT_SYSTEM
             if (Keyboard.current != null)
             {
-                shiftUp = Keyboard.current.eKey.wasPressedThisFrame || Keyboard.current.leftShiftKey.wasPressedThisFrame;
-                shiftDown = Keyboard.current.qKey.wasPressedThisFrame || Keyboard.current.leftCtrlKey.wasPressedThisFrame;
+                shiftUp = Keyboard.current.leftShiftKey.wasPressedThisFrame || Keyboard.current.rightShiftKey.wasPressedThisFrame;
+                shiftDown = Keyboard.current.qKey.wasPressedThisFrame || Keyboard.current.leftCtrlKey.wasPressedThisFrame || Keyboard.current.rightCtrlKey.wasPressedThisFrame;
             }
 #else
-            shiftUp = Input.GetKeyDown(KeyCode.E) || Input.GetKeyDown(KeyCode.LeftShift);
-            shiftDown = Input.GetKeyDown(KeyCode.Q) || Input.GetKeyDown(KeyCode.LeftControl);
+            shiftUp = Input.GetKeyDown(KeyCode.LeftShift) || Input.GetKeyDown(KeyCode.RightShift);
+            shiftDown = Input.GetKeyDown(KeyCode.Q) || Input.GetKeyDown(KeyCode.LeftControl) || Input.GetKeyDown(KeyCode.RightControl);
 #endif
 
             if (shiftUp)
@@ -2467,6 +2500,7 @@ namespace MM2.UI
 
             Vector3 focusWorldPos = carPos;
             Vector2 playerUiOffset = Vector2.zero;
+            float camYawDeg = 0f;
 
             if (hasHudMapPkgGeometry)
             {
@@ -2477,7 +2511,17 @@ namespace MM2.UI
                 float camX = rawCamX;
                 float camZ = rawCamZ;
 
-                if (hasMinimapBounds)
+                if (minimapRotateWithCar)
+                {
+                    // Heading-up mode: rotate minimap camera so car heading points straight up on screen
+                    float mapDx = -carFwd.x;
+                    float mapDy = -carFwd.z;
+                    if (mapDx * mapDx + mapDy * mapDy > 1e-6f)
+                    {
+                        camYawDeg = Mathf.Atan2(mapDx, mapDy) * Mathf.Rad2Deg;
+                    }
+                }
+                else if (hasMinimapBounds)
                 {
                     float minCamX = minimapBounds.min.x + orthoHalfW;
                     float maxCamX = minimapBounds.max.x - orthoHalfW;
@@ -2489,26 +2533,39 @@ namespace MM2.UI
                 }
 
                 minimapCamera.transform.position = new Vector3(camX, MinimapWorldY + 60f, camZ);
-                minimapCamera.transform.rotation = Quaternion.Euler(90f, 0f, 0f);
+                minimapCamera.transform.rotation = Quaternion.Euler(90f, camYawDeg, 0f);
                 minimapCamera.nearClipPlane = 5f;
                 minimapCamera.farClipPlane = 200f;
 
                 focusWorldPos = new Vector3(-camX, carPos.y, -camZ);
-                float playerNx = (rawCamX - camX) / orthoHalfW;
-                float playerNy = (rawCamZ - camZ) / orthoHalfH;
-                playerUiOffset = new Vector2(
-                    Mathf.Clamp(playerNx * halfUiW, -halfUiW * 0.94f, halfUiW * 0.94f),
-                    Mathf.Clamp(playerNy * halfUiH, -halfUiH * 0.94f, halfUiH * 0.94f)
-                );
 
-                if (playerArrowRect != null)
+                if (minimapRotateWithCar)
                 {
-                    // East on minimap (+X) is -carFwd.x; North on minimap (+Y) is -carFwd.z.
-                    float mapDx = -carFwd.x;
-                    float mapDy = -carFwd.z;
-                    float angleDeg = Mathf.Atan2(-mapDx, mapDy) * Mathf.Rad2Deg;
-                    playerArrowRect.anchoredPosition = playerUiOffset;
-                    playerArrowRect.localEulerAngles = new Vector3(0f, 0f, angleDeg);
+                    playerUiOffset = Vector2.zero;
+                    if (playerArrowRect != null)
+                    {
+                        playerArrowRect.anchoredPosition = Vector2.zero;
+                        playerArrowRect.localEulerAngles = Vector3.zero;
+                    }
+                }
+                else
+                {
+                    float playerNx = (rawCamX - camX) / orthoHalfW;
+                    float playerNy = (rawCamZ - camZ) / orthoHalfH;
+                    playerUiOffset = new Vector2(
+                        Mathf.Clamp(playerNx * halfUiW, -halfUiW * 0.94f, halfUiW * 0.94f),
+                        Mathf.Clamp(playerNy * halfUiH, -halfUiH * 0.94f, halfUiH * 0.94f)
+                    );
+
+                    if (playerArrowRect != null)
+                    {
+                        // East on minimap (+X) is -carFwd.x; North on minimap (+Y) is -carFwd.z.
+                        float mapDx = -carFwd.x;
+                        float mapDy = -carFwd.z;
+                        float angleDeg = Mathf.Atan2(-mapDx, mapDy) * Mathf.Rad2Deg;
+                        playerArrowRect.anchoredPosition = playerUiOffset;
+                        playerArrowRect.localEulerAngles = new Vector3(0f, 0f, angleDeg);
+                    }
                 }
             }
             else
@@ -2519,7 +2576,14 @@ namespace MM2.UI
                 float camX = rawCamX;
                 float camZ = rawCamZ;
 
-                if (hasMinimapBounds)
+                if (minimapRotateWithCar)
+                {
+                    if (carFwd.x * carFwd.x + carFwd.z * carFwd.z > 1e-6f)
+                    {
+                        camYawDeg = Mathf.Atan2(carFwd.x, carFwd.z) * Mathf.Rad2Deg;
+                    }
+                }
+                else if (hasMinimapBounds)
                 {
                     float minCamX = minimapBounds.min.x + orthoHalfW;
                     float maxCamX = minimapBounds.max.x - orthoHalfW;
@@ -2531,30 +2595,43 @@ namespace MM2.UI
                 }
 
                 minimapCamera.transform.position = new Vector3(camX, carPos.y + 260f, camZ);
-                minimapCamera.transform.rotation = Quaternion.Euler(90f, 0f, 0f);
+                minimapCamera.transform.rotation = Quaternion.Euler(90f, camYawDeg, 0f);
                 minimapCamera.nearClipPlane = 10f;
                 minimapCamera.farClipPlane = 600f;
 
                 focusWorldPos = new Vector3(camX, carPos.y, camZ);
-                float playerNx = (rawCamX - camX) / orthoHalfW;
-                float playerNy = (rawCamZ - camZ) / orthoHalfH;
-                playerUiOffset = new Vector2(
-                    Mathf.Clamp(playerNx * halfUiW, -halfUiW * 0.94f, halfUiW * 0.94f),
-                    Mathf.Clamp(playerNy * halfUiH, -halfUiH * 0.94f, halfUiH * 0.94f)
-                );
 
-                if (playerArrowRect != null)
+                if (minimapRotateWithCar)
                 {
-                    float angleDeg = Mathf.Atan2(-carFwd.x, carFwd.z) * Mathf.Rad2Deg;
-                    playerArrowRect.anchoredPosition = playerUiOffset;
-                    playerArrowRect.localEulerAngles = new Vector3(0f, 0f, angleDeg);
+                    playerUiOffset = Vector2.zero;
+                    if (playerArrowRect != null)
+                    {
+                        playerArrowRect.anchoredPosition = Vector2.zero;
+                        playerArrowRect.localEulerAngles = Vector3.zero;
+                    }
+                }
+                else
+                {
+                    float playerNx = (rawCamX - camX) / orthoHalfW;
+                    float playerNy = (rawCamZ - camZ) / orthoHalfH;
+                    playerUiOffset = new Vector2(
+                        Mathf.Clamp(playerNx * halfUiW, -halfUiW * 0.94f, halfUiW * 0.94f),
+                        Mathf.Clamp(playerNy * halfUiH, -halfUiH * 0.94f, halfUiH * 0.94f)
+                    );
+
+                    if (playerArrowRect != null)
+                    {
+                        float angleDeg = Mathf.Atan2(-carFwd.x, carFwd.z) * Mathf.Rad2Deg;
+                        playerArrowRect.anchoredPosition = playerUiOffset;
+                        playerArrowRect.localEulerAngles = new Vector3(0f, 0f, angleDeg);
+                    }
                 }
             }
 
-            UpdateMinimapAiIcons(focusWorldPos);
+            UpdateMinimapAiIcons(focusWorldPos, camYawDeg);
         }
 
-        private void UpdateMinimapAiIcons(Vector3 playerPos)
+        private void UpdateMinimapAiIcons(Vector3 playerPos, float camYawDeg)
         {
             if (minimapCamera == null || minimapRawImage == null) return;
 
@@ -2593,7 +2670,7 @@ namespace MM2.UI
                     continue;
                 }
 
-                if (ProjectWorldToMinimapUi(playerPos, minimapCheckpointPositions[i], Vector3.forward, orthoHalfW, orthoHalfH, halfUiW, halfUiH, out Vector2 cpUiPos, out _))
+                if (ProjectWorldToMinimapUi(playerPos, minimapCheckpointPositions[i], Vector3.forward, camYawDeg, orthoHalfW, orthoHalfH, halfUiW, halfUiH, out Vector2 cpUiPos, out _))
                 {
                     if (!cpRt.gameObject.activeSelf) cpRt.gameObject.SetActive(true);
                     cpRt.anchoredPosition = cpUiPos;
@@ -2629,7 +2706,7 @@ namespace MM2.UI
                 }
 
                 Transform oppTf = opps[i].transform;
-                if (ProjectWorldToMinimapUi(playerPos, oppTf.position, oppTf.forward, orthoHalfW, orthoHalfH, halfUiW, halfUiH, out Vector2 uiPos, out float angleDeg))
+                if (ProjectWorldToMinimapUi(playerPos, oppTf.position, oppTf.forward, camYawDeg, orthoHalfW, orthoHalfH, halfUiW, halfUiH, out Vector2 uiPos, out float angleDeg))
                 {
                     if (!iconRt.gameObject.activeSelf) iconRt.gameObject.SetActive(true);
                     iconRt.anchoredPosition = uiPos;
@@ -2662,7 +2739,7 @@ namespace MM2.UI
 
                 MM2PoliceAgent cop = cops[i];
                 Transform copTf = cop.transform;
-                if (ProjectWorldToMinimapUi(playerPos, copTf.position, copTf.forward, orthoHalfW, orthoHalfH, halfUiW, halfUiH, out Vector2 uiPos, out float angleDeg))
+                if (ProjectWorldToMinimapUi(playerPos, copTf.position, copTf.forward, camYawDeg, orthoHalfW, orthoHalfH, halfUiW, halfUiH, out Vector2 uiPos, out float angleDeg))
                 {
                     if (!iconRt.gameObject.activeSelf) iconRt.gameObject.SetActive(true);
                     iconRt.anchoredPosition = uiPos;
@@ -2680,6 +2757,7 @@ namespace MM2.UI
             Vector3 playerPos,
             Vector3 worldPos,
             Vector3 worldFwd,
+            float camYawDeg,
             float orthoHalfW,
             float orthoHalfH,
             float halfUiW,
@@ -2701,6 +2779,18 @@ namespace MM2.UI
                 iconAngleDeg = Mathf.Atan2(-worldFwd.x, worldFwd.z) * Mathf.Rad2Deg;
             }
 
+            if (Mathf.Abs(camYawDeg) > 0.001f)
+            {
+                float yawRad = camYawDeg * Mathf.Deg2Rad;
+                float cosY = Mathf.Cos(yawRad);
+                float sinY = Mathf.Sin(yawRad);
+                float screenDx = dx * cosY - dy * sinY;
+                float screenDy = dx * sinY + dy * cosY;
+                dx = screenDx;
+                dy = screenDy;
+                iconAngleDeg += camYawDeg;
+            }
+
             float nx = dx / orthoHalfW;
             float ny = dy / orthoHalfH;
             if (Mathf.Abs(nx) > 0.96f || Mathf.Abs(ny) > 0.96f)
@@ -2716,13 +2806,27 @@ namespace MM2.UI
         private static bool WasMinimapZoomPressedThisFrame()
         {
 #if ENABLE_INPUT_SYSTEM
-            if (Keyboard.current != null)
-            {
-                return Keyboard.current.tabKey.wasPressedThisFrame || Keyboard.current.mKey.wasPressedThisFrame;
-            }
-            return false;
+            return Keyboard.current != null && Keyboard.current.eKey.wasPressedThisFrame;
 #else
-            return Input.GetKeyDown(KeyCode.Tab) || Input.GetKeyDown(KeyCode.M);
+            return Input.GetKeyDown(KeyCode.E);
+#endif
+        }
+
+        private static bool WasMinimapTogglePressedThisFrame()
+        {
+#if ENABLE_INPUT_SYSTEM
+            return Keyboard.current != null && Keyboard.current.tabKey.wasPressedThisFrame;
+#else
+            return Input.GetKeyDown(KeyCode.Tab);
+#endif
+        }
+
+        private static bool WasMinimapOrientationPressedThisFrame()
+        {
+#if ENABLE_INPUT_SYSTEM
+            return Keyboard.current != null && Keyboard.current.fKey.wasPressedThisFrame;
+#else
+            return Input.GetKeyDown(KeyCode.F);
 #endif
         }
 
