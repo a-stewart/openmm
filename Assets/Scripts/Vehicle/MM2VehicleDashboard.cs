@@ -32,6 +32,7 @@ namespace MM2.Vehicle
             public Vector3 SpeedPivotOffsetUnity;
             public Vector3 TachPivotOffsetUnity;
             public Vector3 WheelPivotOffsetUnity;
+            public Vector3 GearPivotOffsetUnity;
             public float WheelFact;
             public float RpmRotMin;
             public float RpmRotMax;
@@ -257,6 +258,10 @@ namespace MM2.Vehicle
             if (TryParseVec3Field(text, "SpeedPivotOffset", out v)) dashTune.SpeedPivotOffsetUnity = AgeToUnity(v);
             if (TryParseVec3Field(text, "TachPivotOffset", out v)) dashTune.TachPivotOffsetUnity = AgeToUnity(v);
             if (TryParseVec3Field(text, "WheelPivotOffset", out v)) dashTune.WheelPivotOffsetUnity = AgeToUnity(v);
+            if (TryParseVec3Field(text, "GearPivotOffset", out v) || TryParseVec3Field(text, "GearOffset", out v))
+            {
+                dashTune.GearPivotOffsetUnity = AgeToUnity(v);
+            }
 
             if (TryParseFloatField(text, "WheelFact", out float f)) dashTune.WheelFact = Mathf.Clamp(f, 0.25f, 2.5f);
             if (TryParseFloatField(text, "RPMRotMin", out f)) dashTune.RpmRotMin = f;
@@ -326,7 +331,7 @@ namespace MM2.Vehicle
                 dashPkg, "gear_indicator_H", dashBackdropRoot, Vector3.zero, out _, renderQueueOffset: 2);
             if (gearGo != null)
             {
-                gearGo.transform.localPosition = dashTune.DashPosUnity;
+                gearGo.transform.localPosition = dashTune.DashPosUnity + dashTune.GearPivotOffsetUnity;
                 gearIndicatorRenderer = gearGo.GetComponent<MeshRenderer>();
                 gearVariantMaterials = BuildGearVariantMaterials(dashPkg, gearIndicatorRenderer);
                 lastGearVariantIndex = -1;
