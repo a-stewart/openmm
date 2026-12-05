@@ -1458,6 +1458,18 @@ namespace MM2.UI
                              _wheelHat.right.wasPressedThisFrame);
             return hatMoved || submit || cancel;
         }
+
+        internal static bool WasWheelMenuOptionsPressedThisFrame()
+        {
+            if (!IsWheelMode) return false;
+            var dev = GetActiveWheelDevice();
+            if (dev == null) return false;
+            if (dev is UnityEngine.InputSystem.Gamepad gp)
+            {
+                return gp.startButton.wasPressedThisFrame;
+            }
+            return WasWheelButtonPressedThisFrame(9);
+        }
         private static UnityEngine.InputSystem.Controls.KeyControl TryGetKeyControl(UnityEngine.InputSystem.Keyboard kb, string token)
         {
             if (kb == null || string.IsNullOrEmpty(token)) return null;
@@ -2504,6 +2516,10 @@ namespace MM2.UI
 
         // Options Screen Interactive References
         private Text txtOptionsHubSummary;
+        private ScrollRect optionsHubSummaryScrollRect;
+        private RectTransform optionsHubSummaryContentRect;
+        private float optionsHubSummaryViewportH;
+        private float optionsHubSummaryInnerW;
         private Text txtDisplayValue;
         private Text txtResolutionValue;
         private Text txtWindowModeValue;
@@ -2562,9 +2578,16 @@ namespace MM2.UI
         private int idxWheelSensitivity = 0;
         private Coroutine activeMoveDisplayCoroutine;
 
-        // Controller Menu Focus Highlight
+        // Controller Menu Focus Highlight & Modal/Dropdown Focus Tracking
         private RectTransform controllerFocusFrame;
         private bool controllerFocusVisible;
+        private GameObject dropdownReturnFocusObject;
+        private int dropdownOpenedFrame = -1;
+        private GameObject modalReturnFocusObject;
+        private int modalOpenedFrame = -1;
+        private GameObject lastControllerSelectedObj;
+        private bool prevStickUpPressed;
+        private bool prevStickDownPressed;
 
         // Shared Top-Left Header Logo & Real Text Title
         private Image imgHeaderLogo;
@@ -2573,6 +2596,9 @@ namespace MM2.UI
         private GameObject leftFullOrangeDecor;
         private GameObject dividerMidVert;
         private GameObject topRightNavBarGroup;
+        private Button btnTopOptions;
+        private Button btnTopHelp;
+        private Button btnTopExit;
         private GameObject blueStripEventResultsTopExt;
 
         // Main Menu (Driver Chooser & Info) Interactive References
@@ -2938,48 +2964,7 @@ namespace MM2.UI
             }
             else if (activeModalOverlay != null)
             {
-                bool submitPressed = false;
-                bool cancelPressed = false;
-#if ENABLE_INPUT_SYSTEM
-                var kb = UnityEngine.InputSystem.Keyboard.current;
-                if (kb != null)
-                {
-                    if (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame) submitPressed = true;
-                    if (kb.escapeKey.wasPressedThisFrame) cancelPressed = true;
-                }
-                if (MM2Input.IsGamepadOrWheelMode)
-                {
-                    var gp = UnityEngine.InputSystem.Gamepad.current;
-                    if (gp != null)
-                    {
-                        if (gp.buttonSouth.wasPressedThisFrame) submitPressed = true;
-                        if (gp.buttonEast.wasPressedThisFrame) cancelPressed = true;
-                    }
-                    if (MM2Input.WasWheelMenuNavPressedThisFrame(out bool wSub, out bool wCan))
-                    {
-                        if (wSub) submitPressed = true;
-                        if (wCan) cancelPressed = true;
-                    }
-                }
-#else
-                if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) submitPressed = true;
-                if (Input.GetKeyDown(KeyCode.Escape)) cancelPressed = true;
-#endif
-                if (activeCreateDriverInput != null)
-                {
-                    if (submitPressed)
-                    {
-                        ConfirmCreateNewDriverFromModal();
-                    }
-                    else if (cancelPressed)
-                    {
-                        CloseActiveModal();
-                    }
-                }
-                else if (cancelPressed)
-                {
-                    CloseActiveModal();
-                }
+                UpdateActiveModalInput();
             }
             else
             {
@@ -3038,6 +3023,292 @@ namespace MM2.UI
             }
         }
 
+        private static bool IsModalOrDropdownBlockerName(string name)
+        {
+            return name == "DismissBlocker" || name == "ModalBackdrop" || name == "ShowcaseBackdrop";
+        }
+
+        private List<Button> CollectInteractiveButtons(GameObject root)
+        {
+            var result = new List<Button>();
+            if (root == null) return result;
+            Button[] btns = root.GetComponentsInChildren<Button>(false);
+            for (int i = 0; i < btns.Length; i++)
+            {
+                Button b = btns[i];
+                if (b != null && b.interactable && b.gameObject.activeInHierarchy && !IsModalOrDropdownBlockerName(b.name))
+                {
+                    result.Add(b);
+                }
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// Wires explicit directional navigation strictly among `buttons` so controller/wheel focus
+        /// can never escape out of an open modal or popup onto buttons behind it.
+        /// </summary>
+        private void WireScopedExplicitNavigation(List<Button> buttons)
+        {
+            if (buttons == null || buttons.Count == 0) return;
+            Canvas.ForceUpdateCanvases();
+
+            int n = buttons.Count;
+            Vector2[] centers = new Vector2[n];
+            Vector3[] corners = new Vector3[4];
+            for (int i = 0; i < n; i++)
+            {
+                RectTransform rt = buttons[i].GetComponent<RectTransform>();
+                if (rt != null)
+                {
+                    rt.GetWorldCorners(corners);
+                    centers[i] = new Vector2((corners[0].x + corners[2].x) * 0.5f, (corners[0].y + corners[2].y) * 0.5f);
+                }
+            }
+
+            Button FindNeighbor(int idx, Vector2 dir)
+            {
+                Button best = null;
+                float bestScore = float.NegativeInfinity;
+                Vector2 origin = centers[idx];
+                for (int j = 0; j < n; j++)
+                {
+                    if (j == idx) continue;
+                    Vector2 delta = centers[j] - origin;
+                    float dist = delta.magnitude;
+                    if (dist < 1f) continue;
+                    float dot = Vector2.Dot(dir, delta / dist);
+                    if (dot <= 0.15f) continue;
+                    float score = dot / dist;
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        best = buttons[j];
+                    }
+                }
+                return best;
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                Navigation nav = new Navigation
+                {
+                    mode = Navigation.Mode.Explicit,
+                    selectOnUp = FindNeighbor(i, Vector2.up),
+                    selectOnDown = FindNeighbor(i, Vector2.down),
+                    selectOnLeft = FindNeighbor(i, Vector2.left),
+                    selectOnRight = FindNeighbor(i, Vector2.right)
+                };
+                buttons[i].navigation = nav;
+            }
+        }
+
+        private void ConfigureModalControllerNavigation(GameObject modalRoot, string preferredButtonName = null, bool preserveReturnTarget = false)
+        {
+            if (modalRoot == null) return;
+            modalOpenedFrame = Time.frameCount;
+
+            EventSystem es = EventSystem.current;
+            if (!preserveReturnTarget && es != null)
+            {
+                GameObject prevSel = es.currentSelectedGameObject;
+                if (prevSel != null && !prevSel.transform.IsChildOf(modalRoot.transform) && !IsModalOrDropdownBlockerName(prevSel.name))
+                {
+                    modalReturnFocusObject = prevSel;
+                }
+            }
+
+            // Prevent backdrops and scrollbar handles from stealing controller focus
+            Button[] allBtns = modalRoot.GetComponentsInChildren<Button>(true);
+            for (int i = 0; i < allBtns.Length; i++)
+            {
+                if (allBtns[i] != null && IsModalOrDropdownBlockerName(allBtns[i].name))
+                {
+                    allBtns[i].navigation = new Navigation { mode = Navigation.Mode.None };
+                }
+            }
+            Scrollbar[] allScrollbars = modalRoot.GetComponentsInChildren<Scrollbar>(true);
+            for (int i = 0; i < allScrollbars.Length; i++)
+            {
+                if (allScrollbars[i] != null)
+                {
+                    allScrollbars[i].navigation = new Navigation { mode = Navigation.Mode.None };
+                }
+            }
+
+            List<Button> buttons = CollectInteractiveButtons(modalRoot);
+            WireScopedExplicitNavigation(buttons);
+
+            if (es != null && buttons.Count > 0 && activeCreateDriverInput == null)
+            {
+                Button targetBtn = null;
+                if (!string.IsNullOrEmpty(preferredButtonName))
+                {
+                    for (int i = 0; i < buttons.Count; i++)
+                    {
+                        if (buttons[i].name == preferredButtonName)
+                        {
+                            targetBtn = buttons[i];
+                            break;
+                        }
+                    }
+                }
+                if (targetBtn == null)
+                {
+                    targetBtn = buttons[0];
+                }
+
+                es.SetSelectedGameObject(targetBtn.gameObject);
+                lastControllerSelectedObj = targetBtn.gameObject;
+                if (MM2Input.IsGamepadOrWheelMode)
+                {
+                    SetControllerFocusVisible(true);
+                }
+            }
+        }
+
+        private void UpdateActiveModalInput()
+        {
+            bool submitPressed = false;
+            bool cancelPressed = false;
+            bool wheelSubmit = false;
+            bool navMoved = false;
+#if ENABLE_INPUT_SYSTEM
+            var mouse = UnityEngine.InputSystem.Mouse.current;
+            if (mouse != null && mouse.delta.ReadValue().sqrMagnitude > 4f)
+            {
+                SetControllerFocusVisible(false);
+            }
+
+            var kb = UnityEngine.InputSystem.Keyboard.current;
+            if (kb != null)
+            {
+                if (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame) submitPressed = true;
+                if (kb.escapeKey.wasPressedThisFrame) cancelPressed = true;
+            }
+            if (MM2Input.IsGamepadOrWheelMode)
+            {
+                var gp = UnityEngine.InputSystem.Gamepad.current;
+                if (gp != null)
+                {
+                    if (gp.buttonSouth.wasPressedThisFrame) submitPressed = true;
+                    if (gp.buttonEast.wasPressedThisFrame) cancelPressed = true;
+                    if (gp.dpad.up.wasPressedThisFrame ||
+                        gp.dpad.down.wasPressedThisFrame ||
+                        gp.dpad.left.wasPressedThisFrame ||
+                        gp.dpad.right.wasPressedThisFrame ||
+                        gp.leftStick.ReadValue().sqrMagnitude > 0.25f)
+                    {
+                        navMoved = true;
+                    }
+
+                    // Allow Right Stick Y or LB/RB to scroll tables inside Driver Stats / Race Records modals
+                    if (activeCreateDriverInput == null && activeModalOverlay != null)
+                    {
+                        float rsy = gp.rightStick.y.ReadValue();
+                        float scrollDelta = 0f;
+                        if (Mathf.Abs(rsy) > 0.2f)
+                        {
+                            scrollDelta = rsy * 1.4f * Time.unscaledDeltaTime;
+                        }
+                        if (gp.leftShoulder.wasPressedThisFrame) scrollDelta += 0.20f;
+                        if (gp.rightShoulder.wasPressedThisFrame) scrollDelta -= 0.20f;
+
+                        if (Mathf.Abs(scrollDelta) > 0.0001f)
+                        {
+                            ScrollRect[] srs = activeModalOverlay.GetComponentsInChildren<ScrollRect>(false);
+                            for (int i = 0; i < srs.Length; i++)
+                            {
+                                if (srs[i] != null && srs[i].vertical && srs[i].name == "ScrollRoot")
+                                {
+                                    srs[i].verticalNormalizedPosition = Mathf.Clamp01(srs[i].verticalNormalizedPosition + scrollDelta);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (MM2Input.WasWheelMenuNavPressedThisFrame(out bool wSub, out bool wCan))
+                {
+                    navMoved = true;
+                    if (wSub) { submitPressed = true; wheelSubmit = true; }
+                    if (wCan) cancelPressed = true;
+                }
+            }
+#else
+            if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) submitPressed = true;
+            if (Input.GetKeyDown(KeyCode.Escape)) cancelPressed = true;
+#endif
+
+            if (activeCreateDriverInput != null)
+            {
+                if (Time.frameCount > modalOpenedFrame)
+                {
+                    if (submitPressed)
+                    {
+                        ConfirmCreateNewDriverFromModal();
+                    }
+                    else if (cancelPressed)
+                    {
+                        CloseActiveModal();
+                    }
+                }
+                return;
+            }
+
+            // Keep controller focus strictly inside the active modal overlay
+            EventSystem es = EventSystem.current;
+            List<Button> modalButtons = CollectInteractiveButtons(activeModalOverlay);
+            GameObject cur = es != null ? es.currentSelectedGameObject : null;
+            bool curInModal = cur != null && cur.activeInHierarchy &&
+                              !IsModalOrDropdownBlockerName(cur.name) &&
+                              cur.transform.IsChildOf(activeModalOverlay.transform);
+
+            if (MM2Input.IsGamepadOrWheelMode && (navMoved || submitPressed || !curInModal))
+            {
+                if (navMoved || submitPressed)
+                {
+                    SetControllerFocusVisible(true);
+                }
+                if (!curInModal && es != null && modalButtons.Count > 0)
+                {
+                    es.SetSelectedGameObject(modalButtons[0].gameObject);
+                    cur = modalButtons[0].gameObject;
+                    curInModal = true;
+                }
+            }
+
+            if (Time.frameCount <= modalOpenedFrame) return;
+
+            if (cancelPressed)
+            {
+                CloseActiveModal();
+                return;
+            }
+
+            if (submitPressed && modalButtons.Count > 0)
+            {
+                // Single-button modals (e.g. "NEW PAINT JOB UNLOCKED!" OK popup, Vehicle Showcase DONE):
+                // if EventSystem.Update() did not already dismiss the modal on this press, invoke the single button directly.
+                if (modalButtons.Count == 1)
+                {
+                    Button onlyBtn = modalButtons[0];
+                    if (onlyBtn != null && onlyBtn.interactable)
+                    {
+                        onlyBtn.onClick.Invoke();
+                    }
+                }
+                else if (wheelSubmit && curInModal && cur != null)
+                {
+                    Button selBtn = cur.GetComponent<Button>();
+                    if (selBtn != null && selBtn.interactable)
+                    {
+                        selBtn.onClick.Invoke();
+                    }
+                }
+            }
+        }
+
         private void UpdateControllerMenuNavigation()
         {
 #if ENABLE_INPUT_SYSTEM
@@ -3055,14 +3326,30 @@ namespace MM2.UI
 
             var gp = UnityEngine.InputSystem.Gamepad.current;
             bool wheelNav = MM2Input.WasWheelMenuNavPressedThisFrame(out bool wheelSubmit, out bool wheelCancel);
-            if (gp == null && !wheelNav) return;
+            bool optionsShortcutPressed = (gp != null && gp.startButton.wasPressedThisFrame) || MM2Input.WasWheelMenuOptionsPressedThisFrame();
+            if (gp == null && !wheelNav && !optionsShortcutPressed) return;
+
+            if (optionsShortcutPressed)
+            {
+                SetControllerFocusVisible(true);
+                OpenOrToggleOptionsMenu();
+                return;
+            }
+
+            Vector2 leftStick = gp != null ? gp.leftStick.ReadValue() : Vector2.zero;
+            bool stickUpNow = leftStick.y > 0.55f;
+            bool stickDownNow = leftStick.y < -0.55f;
+            bool upPressedEdge = (gp != null && gp.dpad.up.wasPressedThisFrame) || (stickUpNow && !prevStickUpPressed);
+            bool downPressedEdge = (gp != null && gp.dpad.down.wasPressedThisFrame) || (stickDownNow && !prevStickDownPressed);
+            prevStickUpPressed = stickUpNow;
+            prevStickDownPressed = stickDownNow;
 
             bool navMoved = wheelNav || (gp != null && (
                 gp.dpad.up.wasPressedThisFrame ||
                 gp.dpad.down.wasPressedThisFrame ||
                 gp.dpad.left.wasPressedThisFrame ||
                 gp.dpad.right.wasPressedThisFrame ||
-                gp.leftStick.ReadValue().sqrMagnitude > 0.25f));
+                leftStick.sqrMagnitude > 0.25f));
 
             bool backPressed = wheelCancel || (gp != null && gp.buttonEast.wasPressedThisFrame);
             bool submitPressed = wheelSubmit || (gp != null && gp.buttonSouth.wasPressedThisFrame);
@@ -3077,6 +3364,9 @@ namespace MM2.UI
 
                 switch (currentScreen)
                 {
+                    case MenuScreen.MainMenu:
+                        ShowQuitConfirmationModal();
+                        return;
                     case MenuScreen.OptionsCustomizeControls:
                         ShowScreen(MenuScreen.OptionsController);
                         return;
@@ -3103,33 +3393,100 @@ namespace MM2.UI
                 }
             }
 
-            if (navMoved || submitPressed)
-            {
-                SetControllerFocusVisible(true);
-                EventSystem es = EventSystem.current;
-                if (es != null)
-                {
-                    GameObject cur = es.currentSelectedGameObject;
-                    GameObject activeRoot = activeDropdownOverlay != null ? activeDropdownOverlay : GetActiveMenuPanel();
-                    bool validSelection = cur != null && cur.activeInHierarchy &&
-                                          cur.name != "DismissBlocker" &&
-                                          (activeRoot == null || cur.transform.IsChildOf(activeRoot.transform));
+            EventSystem es = EventSystem.current;
+            if (es == null) return;
 
-                    if (!validSelection && activeRoot != null)
+            GameObject cur = es.currentSelectedGameObject;
+            GameObject activePanel = GetActiveMenuPanel();
+            bool topBarAvailable = activeDropdownOverlay == null && topRightNavBarGroup != null && topRightNavBarGroup.activeInHierarchy;
+
+            // Allow Right Stick Y to scroll scrollable panels (e.g. Current Configuration, Video Info, Help, Customize Controls)
+            if (activeDropdownOverlay == null && gp != null && activePanel != null)
+            {
+                float rsy = gp.rightStick.y.ReadValue();
+                if (Mathf.Abs(rsy) > 0.2f)
+                {
+                    ScrollRect[] srs = activePanel.GetComponentsInChildren<ScrollRect>(false);
+                    for (int i = 0; i < srs.Length; i++)
                     {
-                        Button[] btns = activeRoot.GetComponentsInChildren<Button>(false);
-                        for (int i = 0; i < btns.Length; i++)
+                        if (srs[i] != null && srs[i].vertical && srs[i].name == "ScrollRoot")
                         {
-                            Button b = btns[i];
-                            if (b != null && b.interactable && b.gameObject.activeInHierarchy && b.name != "DismissBlocker")
-                            {
-                                es.SetSelectedGameObject(b.gameObject);
-                                break;
-                            }
+                            srs[i].verticalNormalizedPosition = Mathf.Clamp01(
+                                srs[i].verticalNormalizedPosition + rsy * 1.4f * Time.unscaledDeltaTime);
+                            break;
                         }
                     }
                 }
             }
+
+            if (navMoved || submitPressed)
+            {
+                SetControllerFocusVisible(true);
+
+                if (activeDropdownOverlay != null)
+                {
+                    bool curInDropdown = cur != null && cur.activeInHierarchy &&
+                                         !IsModalOrDropdownBlockerName(cur.name) &&
+                                         cur.transform.IsChildOf(activeDropdownOverlay.transform);
+                    if (!curInDropdown)
+                    {
+                        List<Button> ddBtns = CollectInteractiveButtons(activeDropdownOverlay);
+                        if (ddBtns.Count > 0)
+                        {
+                            es.SetSelectedGameObject(ddBtns[0].gameObject);
+                            cur = ddBtns[0].gameObject;
+                        }
+                    }
+                    else if (wheelSubmit && Time.frameCount > dropdownOpenedFrame)
+                    {
+                        Button b = cur.GetComponent<Button>();
+                        if (b != null && b.interactable) b.onClick.Invoke();
+                    }
+                    lastControllerSelectedObj = cur;
+                    return;
+                }
+
+                bool inActivePanel = cur != null && cur.activeInHierarchy && !IsModalOrDropdownBlockerName(cur.name) &&
+                                     (activePanel == null || cur.transform.IsChildOf(activePanel.transform));
+                bool inTopBar = topBarAvailable && cur != null && cur.activeInHierarchy &&
+                                cur.transform.IsChildOf(topRightNavBarGroup.transform);
+
+                // If pressing Up from the top-most control on the screen had nowhere further up to go,
+                // jump cleanly into the top-right OPTIONS button so it is always reachable with D-pad/stick.
+                if (upPressedEdge && inActivePanel && !inTopBar && topBarAvailable &&
+                    cur == lastControllerSelectedObj && btnTopOptions != null && btnTopOptions.gameObject.activeInHierarchy)
+                {
+                    es.SetSelectedGameObject(btnTopOptions.gameObject);
+                    cur = btnTopOptions.gameObject;
+                    inTopBar = true;
+                }
+                else if (downPressedEdge && inTopBar && cur == lastControllerSelectedObj && activePanel != null)
+                {
+                    List<Button> panelBtns = CollectInteractiveButtons(activePanel);
+                    if (panelBtns.Count > 0)
+                    {
+                        es.SetSelectedGameObject(panelBtns[0].gameObject);
+                        cur = panelBtns[0].gameObject;
+                        inActivePanel = true;
+                    }
+                }
+                else if (!inActivePanel && !inTopBar && activePanel != null)
+                {
+                    List<Button> panelBtns = CollectInteractiveButtons(activePanel);
+                    if (panelBtns.Count > 0)
+                    {
+                        es.SetSelectedGameObject(panelBtns[0].gameObject);
+                        cur = panelBtns[0].gameObject;
+                    }
+                }
+                else if (wheelSubmit && cur != null)
+                {
+                    Button b = cur.GetComponent<Button>();
+                    if (b != null && b.interactable) b.onClick.Invoke();
+                }
+            }
+
+            lastControllerSelectedObj = cur;
 #endif
         }
 
@@ -3155,6 +3512,12 @@ namespace MM2.UI
                 controllerFocusFrame.anchorMin = new Vector2(0.5f, 0.5f);
                 controllerFocusFrame.anchorMax = new Vector2(0.5f, 0.5f);
                 controllerFocusFrame.pivot = new Vector2(0.5f, 0.5f);
+
+                // Render on an override-sorting Canvas above dropdowns (250) and modals (300)
+                // without a GraphicRaycaster so it never blocks pointer/raycast hits.
+                Canvas focusCanvas = frameGo.AddComponent<Canvas>();
+                focusCanvas.overrideSorting = true;
+                focusCanvas.sortingOrder = 400;
 
                 Color32 focusYellow = new Color32(255, 240, 25, 245);
                 const float thickness = 4f;
@@ -3198,7 +3561,7 @@ namespace MM2.UI
 
             EventSystem es = EventSystem.current;
             GameObject sel = es != null ? es.currentSelectedGameObject : null;
-            if (sel == null || !sel.activeInHierarchy || sel.name == "DismissBlocker")
+            if (sel == null || !sel.activeInHierarchy || IsModalOrDropdownBlockerName(sel.name))
             {
                 if (controllerFocusFrame != null && controllerFocusFrame.gameObject.activeSelf)
                 {
@@ -3893,32 +4256,57 @@ namespace MM2.UI
             }
         }
 
+        private void OpenOrToggleOptionsMenu()
+        {
+            CloseActiveDropdown();
+            CloseActiveModal();
+            if (!IsOptionsScreen(currentScreen))
+            {
+                if (currentScreen != MenuScreen.Help)
+                {
+                    previousScreenBeforeOptions = currentScreen;
+                }
+                ShowScreen(MenuScreen.Options);
+            }
+            else if (currentScreen != MenuScreen.Options)
+            {
+                ShowScreen(MenuScreen.Options);
+            }
+            else
+            {
+                ShowScreen(previousScreenBeforeOptions);
+            }
+        }
+
+        private void QuitApplication()
+        {
+            Debug.Log("[MM2 Menu] Exiting Open Madness.");
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.isPlaying = false;
+#else
+            Application.Quit();
+#endif
+        }
+
+        private void ShowQuitConfirmationModal()
+        {
+            PlayMenuSfx("uialert");
+            ShowModalDialog(
+                "EXIT OPEN MADNESS",
+                "Are you sure you want to exit Open Madness?",
+                "YES",
+                QuitApplication,
+                "NO",
+                CloseActiveModal
+            );
+        }
+
         private void BuildTopRightNavigationBar(Transform parent)
         {
             // Top-right persistent bar: [ OPTIONS ] [ ? ] [ X ]
             // Vertically centered on Bar_HorizMain (y=36, h=34 -> center y=53; y=18, h=70 -> center y=53)
-            CreateGlowButton("Btn_TopOptions", parent, "OPTIONS", 1445f, 18f, 265f, 70f, 28, () =>
-            {
-                CloseActiveDropdown();
-                CloseActiveModal();
-                if (!IsOptionsScreen(currentScreen))
-                {
-                    if (currentScreen != MenuScreen.Help)
-                    {
-                        previousScreenBeforeOptions = currentScreen;
-                    }
-                    ShowScreen(MenuScreen.Options);
-                }
-                else if (currentScreen != MenuScreen.Options)
-                {
-                    ShowScreen(MenuScreen.Options);
-                }
-                else
-                {
-                    ShowScreen(previousScreenBeforeOptions);
-                }
-            });
-            CreateGlowButton("Btn_TopHelp", parent, "?", 1706f, 18f, 84f, 70f, 34, () =>
+            btnTopOptions = CreateGlowButton("Btn_TopOptions", parent, "OPTIONS", 1445f, 18f, 265f, 70f, 28, OpenOrToggleOptionsMenu);
+            btnTopHelp = CreateGlowButton("Btn_TopHelp", parent, "?", 1706f, 18f, 84f, 70f, 34, () =>
             {
                 CloseActiveDropdown();
                 CloseActiveModal();
@@ -3935,15 +4323,7 @@ namespace MM2.UI
                     ShowScreen(previousScreenBeforeOptions);
                 }
             });
-            CreateGlowButton("Btn_TopExit", parent, "X", 1786f, 18f, 84f, 70f, 32, () =>
-            {
-                Debug.Log("[MM2 Menu] Exit (X) clicked.");
-#if UNITY_EDITOR
-                UnityEditor.EditorApplication.isPlaying = false;
-#else
-                Application.Quit();
-#endif
-            });
+            btnTopExit = CreateGlowButton("Btn_TopExit", parent, "X", 1786f, 18f, 84f, 70f, 32, QuitApplication);
         }
 
         // =====================================================================
@@ -6046,15 +6426,18 @@ namespace MM2.UI
             Color32 headerBlue = new Color32(48, 128, 255, 255);
             Color32 bodyWhite = new Color32(220, 228, 240, 255);
 
-            // 1. Left Column Recessed Black Box: Active Configuration Summary
-            GameObject leftBox = CreateSlicedBox("Box_OptionsHubSummary", parent, spBoxBlack9, 118f, 132f, 688f, 560f);
+            // 1. Left Column Recessed Black Box: Active Configuration Summary (Scrollable)
+            float summaryBoxW = 688f;
+            float summaryBoxH = 560f;
+            float summaryHeaderH = 74f;
+            GameObject leftBox = CreateSlicedBox("Box_OptionsHubSummary", parent, spBoxBlack9, 118f, 132f, summaryBoxW, summaryBoxH);
 
             CreateShadowLabel(
                 "Lbl_OptionsHubTitle",
                 leftBox.transform,
                 "Current Configuration",
                 24f,
-                22f,
+                18f,
                 640f,
                 46f,
                 34,
@@ -6063,19 +6446,56 @@ namespace MM2.UI
                 fontUIExtraBold
             );
 
-            txtOptionsHubSummary = CreateShadowLabel(
-                "Txt_OptionsHubSummary",
-                leftBox.transform,
-                "",
-                24f,
-                84f,
-                640f,
-                456f,
-                23,
-                TextAnchor.UpperLeft,
-                bodyWhite,
-                fontUIBold
-            );
+            bool prevSummarySuppress = suppressResponsiveRegistration;
+            suppressResponsiveRegistration = true;
+            try
+            {
+                optionsHubSummaryScrollRect = CreateScrollableTableViewport(
+                    leftBox.transform,
+                    summaryBoxW,
+                    summaryBoxH,
+                    summaryHeaderH,
+                    out optionsHubSummaryContentRect,
+                    out optionsHubSummaryInnerW,
+                    out optionsHubSummaryViewportH
+                );
+
+                Scrollbar[] summaryScrollbars = leftBox.GetComponentsInChildren<Scrollbar>(true);
+                for (int i = 0; i < summaryScrollbars.Length; i++)
+                {
+                    if (summaryScrollbars[i] != null)
+                    {
+                        summaryScrollbars[i].navigation = new Navigation { mode = Navigation.Mode.None };
+                    }
+                }
+
+                float padX = 16f;
+                float padY = 8f;
+                float textW = Mathf.Max(160f, optionsHubSummaryInnerW - padX * 2f);
+                GameObject txtGo = CreateUIObject("Txt_OptionsHubSummary", optionsHubSummaryContentRect);
+                SetTopLeftRect(txtGo.GetComponent<RectTransform>(), padX, padY, textW, Mathf.Max(200f, optionsHubSummaryViewportH));
+
+                txtOptionsHubSummary = txtGo.AddComponent<Text>();
+                txtOptionsHubSummary.font = fontUIBold;
+                txtOptionsHubSummary.fontStyle = FontStyle.Normal;
+                txtOptionsHubSummary.fontSize = 23;
+                txtOptionsHubSummary.alignment = TextAnchor.UpperLeft;
+                txtOptionsHubSummary.color = bodyWhite;
+                txtOptionsHubSummary.horizontalOverflow = HorizontalWrapMode.Wrap;
+                txtOptionsHubSummary.verticalOverflow = VerticalWrapMode.Overflow;
+                txtOptionsHubSummary.raycastTarget = false;
+
+                Shadow sh = txtGo.AddComponent<Shadow>();
+                sh.effectColor = new Color(0f, 0f, 0f, 0.9f);
+                sh.effectDistance = new Vector2(2f, -2f);
+
+                optionsHubSummaryContentRect.sizeDelta = new Vector2(optionsHubSummaryInnerW, Mathf.Max(200f, optionsHubSummaryViewportH));
+                optionsHubSummaryScrollRect.verticalNormalizedPosition = 1f;
+            }
+            finally
+            {
+                suppressResponsiveRegistration = prevSummarySuppress;
+            }
 
             // 2. Left-Column "ABOUT OPEN MADNESS" Button (matching original MM2 Options hub)
             CreateGlowButton("Btn_AboutOpenMadness", parent, "ABOUT OPEN MADNESS", 118f, 728f, 688f, 88f, 28, () =>
@@ -7988,6 +8408,21 @@ namespace MM2.UI
                     $"GAMEPLAY OPTIONS\n" +
                     $"• Physics: {physText}\n" +
                     $"• Debug Mode: {(MM2GameSession.EnableDebugMode ? "On" : "Off")}";
+
+                if (optionsHubSummaryContentRect != null && optionsHubSummaryScrollRect != null)
+                {
+                    float padX = 16f;
+                    float padY = 8f;
+                    float textW = Mathf.Max(160f, optionsHubSummaryInnerW - padX * 2f);
+                    Vector2 genExtents = new Vector2(textW, 0f);
+                    TextGenerationSettings genSettings = txtOptionsHubSummary.GetGenerationSettings(genExtents);
+                    float measuredH = txtOptionsHubSummary.cachedTextGeneratorForLayout.GetPreferredHeight(txtOptionsHubSummary.text, genSettings) /
+                                      Mathf.Max(0.01f, txtOptionsHubSummary.pixelsPerUnit);
+                    float finalH = Mathf.Max(optionsHubSummaryViewportH, measuredH + padY * 2f + 16f);
+                    txtOptionsHubSummary.rectTransform.sizeDelta = new Vector2(textW, finalH);
+                    optionsHubSummaryContentRect.sizeDelta = new Vector2(optionsHubSummaryInnerW, finalH);
+                    optionsHubSummaryScrollRect.verticalNormalizedPosition = 1f;
+                }
             }
 
             if (txtControllerBindingsBody != null)
@@ -8040,11 +8475,30 @@ namespace MM2.UI
         // =====================================================================
         private void CloseActiveModal()
         {
+            CloseActiveModal(restoreFocus: true);
+        }
+
+        private void CloseActiveModal(bool restoreFocus)
+        {
             activeCreateDriverInput = null;
             if (activeModalOverlay != null)
             {
                 Destroy(activeModalOverlay);
                 activeModalOverlay = null;
+            }
+            if (restoreFocus)
+            {
+                GameObject returnTarget = modalReturnFocusObject;
+                modalReturnFocusObject = null;
+                if (MM2Input.IsGamepadOrWheelMode && returnTarget != null && returnTarget.activeInHierarchy)
+                {
+                    EventSystem es = EventSystem.current;
+                    if (es != null)
+                    {
+                        es.SetSelectedGameObject(returnTarget);
+                        lastControllerSelectedObj = returnTarget;
+                    }
+                }
             }
         }
 
@@ -8076,6 +8530,7 @@ namespace MM2.UI
             if (canvasRootRect == null) return;
 
             activeCreateDriverSkillLevel = 0; // Default to Amateur (0)
+            modalOpenedFrame = Time.frameCount;
 
             // Determine suggested default name (e.g. Driver2, Driver3)
             string[] existingNames = MM2PlayerManager.GetPlayerNames() ?? Array.Empty<string>();
@@ -8633,8 +9088,14 @@ namespace MM2.UI
         private void ShowDriverStatsModal()
         {
             bool wasAlreadyOpen = (activeModalOverlay != null);
+            string prevSelectedModalBtnName = null;
+            if (wasAlreadyOpen && EventSystem.current != null && EventSystem.current.currentSelectedGameObject != null &&
+                EventSystem.current.currentSelectedGameObject.transform.IsChildOf(activeModalOverlay.transform))
+            {
+                prevSelectedModalBtnName = EventSystem.current.currentSelectedGameObject.name;
+            }
             CloseActiveDropdown();
-            CloseActiveModal();
+            CloseActiveModal(restoreFocus: !wasAlreadyOpen);
             if (!wasAlreadyOpen)
             {
                 PlayMenuSfx("UIrecords");
@@ -8897,13 +9358,24 @@ namespace MM2.UI
             {
                 suppressResponsiveRegistration = prevSuppress;
             }
+
+            string preferredBtn = !string.IsNullOrEmpty(prevSelectedModalBtnName)
+                ? prevSelectedModalBtnName
+                : (availModes.Count > 0 ? $"Chk_Mode_{statsModalSelectedMode}" : "Btn_StatsDone");
+            ConfigureModalControllerNavigation(activeModalOverlay, preferredBtn, preserveReturnTarget: wasAlreadyOpen);
         }
 
         private void ShowRaceRecordsModal()
         {
             bool wasAlreadyOpen = (activeModalOverlay != null);
+            string prevSelectedModalBtnName = null;
+            if (wasAlreadyOpen && EventSystem.current != null && EventSystem.current.currentSelectedGameObject != null &&
+                EventSystem.current.currentSelectedGameObject.transform.IsChildOf(activeModalOverlay.transform))
+            {
+                prevSelectedModalBtnName = EventSystem.current.currentSelectedGameObject.name;
+            }
             CloseActiveDropdown();
-            CloseActiveModal();
+            CloseActiveModal(restoreFocus: !wasAlreadyOpen);
             if (!wasAlreadyOpen)
             {
                 PlayMenuSfx("UIrecords");
@@ -9177,6 +9649,11 @@ namespace MM2.UI
             {
                 suppressResponsiveRegistration = prevSuppress;
             }
+
+            string preferredBtn = !string.IsNullOrEmpty(prevSelectedModalBtnName)
+                ? prevSelectedModalBtnName
+                : (availModes.Count > 0 ? $"Chk_Mode_{recordsModalSelectedMode}" : "Btn_RecordsDone");
+            ConfigureModalControllerNavigation(activeModalOverlay, preferredBtn, preserveReturnTarget: wasAlreadyOpen);
         }
 
         private void ShowDeleteDriverConfirmModal()
@@ -9410,6 +9887,8 @@ namespace MM2.UI
             {
                 suppressResponsiveRegistration = prevSuppress;
             }
+
+            ConfigureModalControllerNavigation(activeModalOverlay, "Btn_ShowcaseDone");
         }
 
         private void ShowHelpModalDialog()
@@ -9536,6 +10015,8 @@ namespace MM2.UI
             {
                 suppressResponsiveRegistration = prevSuppress;
             }
+
+            ConfigureModalControllerNavigation(activeModalOverlay, "Btn_ModalPrimary");
         }
 
         // =====================================================================
@@ -9668,6 +10149,23 @@ namespace MM2.UI
             if (lastResponsiveCanvasSize.x >= 100f && lastResponsiveCanvasSize.y >= 100f)
             {
                 ApplyResponsiveLayout(lastResponsiveCanvasSize.x, lastResponsiveCanvasSize.y);
+            }
+
+            // When in controller/wheel mode and no modal popped up on screen entry (e.g. reward unlock),
+            // move focus cleanly to the first active button of the newly shown screen.
+            if (MM2Input.IsGamepadOrWheelMode && activeModalOverlay == null && activeDropdownOverlay == null)
+            {
+                EventSystem es = EventSystem.current;
+                GameObject activePanel = GetActiveMenuPanel();
+                if (es != null && activePanel != null)
+                {
+                    List<Button> panelBtns = CollectInteractiveButtons(activePanel);
+                    if (panelBtns.Count > 0)
+                    {
+                        es.SetSelectedGameObject(panelBtns[0].gameObject);
+                        lastControllerSelectedObj = panelBtns[0].gameObject;
+                    }
+                }
             }
         }
 
@@ -10857,7 +11355,8 @@ namespace MM2.UI
                         defaultYellow,
                         activeRedOrange,
                         isOptionEnabled,
-                        customMaxRowsPerCol
+                        customMaxRowsPerCol,
+                        boxGo
                     );
                 }
                 else if (onDown != null)
@@ -10885,6 +11384,7 @@ namespace MM2.UI
 
         private void CloseActiveDropdown()
         {
+            bool hadDropdown = (activeDropdownOverlay != null);
             if (activeDropdownOverlay != null)
             {
                 Destroy(activeDropdownOverlay);
@@ -10895,6 +11395,17 @@ namespace MM2.UI
                 var cb = onActiveDropdownClosed;
                 onActiveDropdownClosed = null;
                 cb();
+            }
+            GameObject returnTarget = dropdownReturnFocusObject;
+            dropdownReturnFocusObject = null;
+            if (hadDropdown && MM2Input.IsGamepadOrWheelMode && returnTarget != null && returnTarget.activeInHierarchy)
+            {
+                EventSystem es = EventSystem.current;
+                if (es != null)
+                {
+                    es.SetSelectedGameObject(returnTarget);
+                    lastControllerSelectedObj = returnTarget;
+                }
             }
         }
 
@@ -10912,7 +11423,8 @@ namespace MM2.UI
             Color normalColor,
             Color openColor,
             Func<int, bool> isOptionEnabled = null,
-            int customMaxRowsPerCol = 7
+            int customMaxRowsPerCol = 7,
+            GameObject returnFocusTarget = null
         )
         {
             // If this selector's dropdown is already open, close it
@@ -10923,6 +11435,8 @@ namespace MM2.UI
             }
 
             CloseActiveDropdown();
+            dropdownReturnFocusObject = returnFocusTarget;
+            dropdownOpenedFrame = Time.frameCount;
 
             if (hoverRelay != null) hoverRelay.SetDropdownOpen(true);
             if (boxValueText != null) boxValueText.color = openColor;
@@ -10935,6 +11449,7 @@ namespace MM2.UI
 
             bool prevSuppress = suppressResponsiveRegistration;
             suppressResponsiveRegistration = true;
+            Button initialFocusBtn = null;
             try
             {
                 // Full-screen overlay container so clicking anywhere outside closes the picker.
@@ -10957,6 +11472,7 @@ namespace MM2.UI
                 dismissImg.raycastTarget = true;
                 Button dismissBtn = dismissBg.AddComponent<Button>();
                 dismissBtn.transition = Selectable.Transition.None;
+                dismissBtn.navigation = new Navigation { mode = Navigation.Mode.None };
                 dismissBtn.onClick.AddListener(CloseActiveDropdown);
 
                 // Layout: single column right under the box for <= maxRowsPerCol options, or multi-column (up to 3 columns) for large lists like Vehicles
@@ -10985,6 +11501,7 @@ namespace MM2.UI
 
                 List<GameObject> highlightFrames = new List<GameObject>();
                 Color disabledOptionColor = new Color32(138, 130, 32, 255);
+                Button[,] optionGrid = new Button[cols, rows];
 
                 for (int i = 0; i < options.Length; i++)
                 {
@@ -11051,12 +11568,93 @@ namespace MM2.UI
                             if (onPick != null) onPick(capturedIdx);
                             CloseActiveDropdown();
                         });
+
+                        optionGrid[colIdx, rowIdx] = itemBtn;
+                        if (i == currentIndex || initialFocusBtn == null)
+                        {
+                            initialFocusBtn = itemBtn;
+                        }
+                    }
+                }
+
+                // Wire explicit grid navigation across enabled dropdown items so D-pad/stick stays
+                // trapped inside PickerPanel and wraps smoothly within each column.
+                for (int c = 0; c < cols; c++)
+                {
+                    for (int r = 0; r < rows; r++)
+                    {
+                        Button b = optionGrid[c, r];
+                        if (b == null) continue;
+
+                        Button upBtn = null;
+                        for (int step = 1; step < rows; step++)
+                        {
+                            int nr = (r - step + rows) % rows;
+                            if (optionGrid[c, nr] != null) { upBtn = optionGrid[c, nr]; break; }
+                        }
+
+                        Button downBtn = null;
+                        for (int step = 1; step < rows; step++)
+                        {
+                            int nr = (r + step) % rows;
+                            if (optionGrid[c, nr] != null) { downBtn = optionGrid[c, nr]; break; }
+                        }
+
+                        Button leftBtn = null;
+                        if (cols > 1)
+                        {
+                            for (int cStep = 1; cStep < cols; cStep++)
+                            {
+                                int nc = (c - cStep + cols) % cols;
+                                for (int rOff = 0; rOff < rows; rOff++)
+                                {
+                                    int r1 = r - rOff;
+                                    int r2 = r + rOff;
+                                    if (r1 >= 0 && optionGrid[nc, r1] != null) { leftBtn = optionGrid[nc, r1]; break; }
+                                    if (r2 < rows && optionGrid[nc, r2] != null) { leftBtn = optionGrid[nc, r2]; break; }
+                                }
+                                if (leftBtn != null) break;
+                            }
+                        }
+
+                        Button rightBtn = null;
+                        if (cols > 1)
+                        {
+                            for (int cStep = 1; cStep < cols; cStep++)
+                            {
+                                int nc = (c + cStep) % cols;
+                                for (int rOff = 0; rOff < rows; rOff++)
+                                {
+                                    int r1 = r - rOff;
+                                    int r2 = r + rOff;
+                                    if (r1 >= 0 && optionGrid[nc, r1] != null) { rightBtn = optionGrid[nc, r1]; break; }
+                                    if (r2 < rows && optionGrid[nc, r2] != null) { rightBtn = optionGrid[nc, r2]; break; }
+                                }
+                                if (rightBtn != null) break;
+                            }
+                        }
+
+                        b.navigation = new Navigation
+                        {
+                            mode = Navigation.Mode.Explicit,
+                            selectOnUp = upBtn,
+                            selectOnDown = downBtn,
+                            selectOnLeft = leftBtn,
+                            selectOnRight = rightBtn
+                        };
                     }
                 }
             }
             finally
             {
                 suppressResponsiveRegistration = prevSuppress;
+            }
+
+            if (MM2Input.IsGamepadOrWheelMode && initialFocusBtn != null && EventSystem.current != null)
+            {
+                EventSystem.current.SetSelectedGameObject(initialFocusBtn.gameObject);
+                lastControllerSelectedObj = initialFocusBtn.gameObject;
+                SetControllerFocusVisible(true);
             }
         }
 
@@ -11208,13 +11806,18 @@ namespace MM2.UI
     }
 
     /// <summary>
-    /// Moves the white rectangular highlight frame across dropdown picker options on mouse hover.
+    /// Moves the white rectangular highlight frame across dropdown picker options on mouse hover or controller selection.
     /// </summary>
-    public class MM2DropdownRowHoverRelay : MonoBehaviour, IPointerEnterHandler
+    public class MM2DropdownRowHoverRelay : MonoBehaviour, IPointerEnterHandler, ISelectHandler
     {
         public Action onPointerEnter;
 
         public void OnPointerEnter(PointerEventData eventData)
+        {
+            if (onPointerEnter != null) onPointerEnter();
+        }
+
+        public void OnSelect(BaseEventData eventData)
         {
             if (onPointerEnter != null) onPointerEnter();
         }

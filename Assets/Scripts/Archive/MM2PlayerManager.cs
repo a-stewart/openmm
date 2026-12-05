@@ -1423,16 +1423,24 @@ namespace MM2.Archive
         // =====================================================================
         // UI SUMMARY FORMATTERS FOR HOME SCREEN (MAIN MENU)
         // =====================================================================
+        public static string GetActiveControllerLabel()
+        {
+            if (MM2GameSession.InputDevice == 1) return "Controller";
+            if (MM2GameSession.InputDevice == 2) return "Racing Wheel";
+            return "Keyboard";
+        }
+
         public static string GetDriverOverviewText()
         {
             EnsureInitialized();
+            string controllerLabel = GetActiveControllerLabel();
             if (_activeProfile == null)
             {
                 return
                     "RANKING:\n      Amateur\n" +
                     "LAST RACE:\n      Cruise\n" +
                     "LAST VEHICLE:\n      Default\n" +
-                    "CONTROLLER:\n      Keyboard";
+                    $"CONTROLLER:\n      {controllerLabel}";
             }
 
             string ranking = _activeProfile.SkillLevel != 0 ? "Pro" : "Amateur";
@@ -1446,7 +1454,7 @@ namespace MM2.Archive
                 $"RANKING:\n      {ranking}\n" +
                 $"LAST RACE:\n      {lastRaceDesc}\n" +
                 $"LAST VEHICLE:\n      {vehicleDisplay}\n" +
-                $"CONTROLLER:\n      Keyboard";
+                $"CONTROLLER:\n      {controllerLabel}";
         }
 
         public static List<CitySpec> GetRaceCapableCities()
