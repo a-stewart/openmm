@@ -492,7 +492,34 @@ namespace MM2.AI
                     out targetPos,
                     out targetForward
                 );
+
+                // Clamp vertical profile to linear baseline + real static intersection road collider
+                // so steep hill tangents never launch cars into the air or plunge them underground.
+                float linearY = Mathf.Lerp(agent.TransitionStartPos.y, agent.TransitionEndPos.y, u);
+                targetPos.y = linearY;
                 targetUp = agent.TransitionUp;
+
+                Vector3 horizFwd = new Vector3(targetForward.x, 0f, targetForward.z);
+                if (horizFwd.sqrMagnitude > 0.0001f)
+                {
+                    horizFwd.Normalize();
+                    if (TrySampleStaticRoadSurface(targetPos, linearY, out float roadY, out Vector3 roadNormal))
+                    {
+                        targetPos.y = roadY;
+                        targetUp = roadNormal;
+                        // Align vehicle pitch smoothly to the actual road plane across the intersection
+                        Vector3 slopeFwd = Vector3.ProjectOnPlane(horizFwd, roadNormal);
+                        if (slopeFwd.sqrMagnitude > 0.0001f)
+                        {
+                            targetForward = slopeFwd.normalized;
+                        }
+                    }
+                    else
+                    {
+                        float dy = (agent.TransitionEndPos.y - agent.TransitionStartPos.y) / Mathf.Max(1f, agent.TransitionLength);
+                        targetForward = new Vector3(horizFwd.x, Mathf.Clamp(dy, -0.45f, 0.45f), horizFwd.z).normalized;
+                    }
+                }
             }
             else if (agent.CurrentRoad != null)
             {
@@ -756,11 +783,20 @@ namespace MM2.AI
             float chordDist = Vector3.Distance(endPos, nextStartPos);
             if (chordDist > 1.0f && chordDist < 65f)
             {
+                // Flatten Hermite tangents to horizontal XZ so steep SF hill approaches never cause cubic Y overshoot
+                Vector3 flatStartTan = new Vector3(endFwd.x, 0f, endFwd.z);
+                if (flatStartTan.sqrMagnitude > 0.0001f) flatStartTan.Normalize();
+                else flatStartTan = Vector3.forward;
+
+                Vector3 flatEndTan = new Vector3(nextStartFwd.x, 0f, nextStartFwd.z);
+                if (flatEndTan.sqrMagnitude > 0.0001f) flatEndTan.Normalize();
+                else flatEndTan = flatStartTan;
+
                 agent.InIntersectionTransition = true;
                 agent.TransitionStartPos = endPos;
-                agent.TransitionStartTan = endFwd;
+                agent.TransitionStartTan = flatStartTan;
                 agent.TransitionEndPos = nextStartPos;
-                agent.TransitionEndTan = nextStartFwd;
+                agent.TransitionEndTan = flatEndTan;
                 agent.TransitionUp = Vector3.Slerp(endUp, nextStartUp, 0.5f).normalized;
                 agent.TransitionLength = chordDist * 1.12f;
                 agent.TransitionDist = Mathf.Min(overshoot, agent.TransitionLength * 0.9f);
@@ -808,6 +844,44 @@ namespace MM2.AI
 
             Vector3 deriv = dh00 * p0 + dh10 * m0 + dh01 * p1 + dh11 * m1;
             tangent = deriv.sqrMagnitude > 0.0001f ? deriv.normalized : (p1 - p0).normalized;
+        }
+
+        private static readonly RaycastHit[] IntersectionGroundHits = new RaycastHit[8];
+
+        private static bool TrySampleStaticRoadSurface(Vector3 pos, float expectedY, out float roadY, out Vector3 roadNormal)
+        {
+            roadY = expectedY;
+            roadNormal = Vector3.up;
+
+            Vector3 origin = new Vector3(pos.x, expectedY + 3.2f, pos.z);
+            int count = Physics.RaycastNonAlloc(
+                origin,
+                Vector3.down,
+                IntersectionGroundHits,
+                6.8f,
+                Physics.DefaultRaycastLayers,
+                QueryTriggerInteraction.Ignore);
+
+            float bestDiff = float.MaxValue;
+            bool found = false;
+            for (int i = 0; i < count; i++)
+            {
+                RaycastHit hit = IntersectionGroundHits[i];
+                Collider col = hit.collider;
+                if (col == null || col.attachedRigidbody != null) continue;
+                if (hit.normal.y < 0.70f) continue;
+
+                float diff = Mathf.Abs(hit.point.y - expectedY);
+                if (diff < 2.8f && diff < bestDiff)
+                {
+                    bestDiff = diff;
+                    roadY = hit.point.y;
+                    roadNormal = hit.normal;
+                    found = true;
+                }
+            }
+
+            return found;
         }
 
         private void UpdateVisuals(MM2AmbientVehicleAgent agent, float dt, float worldTime)

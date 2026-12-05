@@ -536,7 +536,10 @@ namespace MM2.AI
                             t,
                             out targetPos,
                             out targetFwd);
+                        float linearY = Mathf.Lerp(cc.TransitionStartPos.y, cc.TransitionEndPos.y, t);
+                        targetPos.y = linearY;
                         targetUp = cc.TransitionUp;
+                        SnapCableCarToIntersectionRoad(ref targetPos, ref targetFwd, ref targetUp, linearY);
                     }
                 }
                 else
@@ -568,12 +571,20 @@ namespace MM2.AI
                             float chord = Vector3.Distance(endPos, nextStartPos);
                             if (chord > 0.5f && chord < 55f)
                             {
+                                Vector3 flatStartTan = new Vector3(endFwd.x, 0f, endFwd.z);
+                                if (flatStartTan.sqrMagnitude > 0.0001f) flatStartTan.Normalize();
+                                else flatStartTan = Vector3.forward;
+
+                                Vector3 flatEndTan = new Vector3(nextStartFwd.x, 0f, nextStartFwd.z);
+                                if (flatEndTan.sqrMagnitude > 0.0001f) flatEndTan.Normalize();
+                                else flatEndTan = flatStartTan;
+
                                 cc.InIntersectionTransition = true;
                                 cc.NextTrack = next;
                                 cc.TransitionStartPos = endPos;
-                                cc.TransitionStartTan = endFwd;
+                                cc.TransitionStartTan = flatStartTan;
                                 cc.TransitionEndPos = nextStartPos;
-                                cc.TransitionEndTan = nextStartFwd;
+                                cc.TransitionEndTan = flatEndTan;
                                 cc.TransitionUp = Vector3.Slerp(endUp, nextStartUp, 0.5f).normalized;
                                 cc.TransitionLength = chord * 1.05f;
                                 cc.TransitionDist = Mathf.Min(over, cc.TransitionLength * 0.85f);
@@ -587,7 +598,10 @@ namespace MM2.AI
                                     t,
                                     out targetPos,
                                     out targetFwd);
+                                float linearY = Mathf.Lerp(cc.TransitionStartPos.y, cc.TransitionEndPos.y, t);
+                                targetPos.y = linearY;
                                 targetUp = cc.TransitionUp;
+                                SnapCableCarToIntersectionRoad(ref targetPos, ref targetFwd, ref targetUp, linearY);
                             }
                             else
                             {
@@ -1123,6 +1137,52 @@ namespace MM2.AI
             else
             {
                 up = Vector3.up;
+            }
+        }
+
+        private static readonly RaycastHit[] CableIntersectionHits = new RaycastHit[8];
+
+        private static void SnapCableCarToIntersectionRoad(ref Vector3 pos, ref Vector3 fwd, ref Vector3 up, float expectedY)
+        {
+            Vector3 horizFwd = new Vector3(fwd.x, 0f, fwd.z);
+            if (horizFwd.sqrMagnitude > 0.0001f) horizFwd.Normalize();
+            else horizFwd = Vector3.forward;
+
+            int count = Physics.RaycastNonAlloc(
+                new Vector3(pos.x, expectedY + 3.2f, pos.z),
+                Vector3.down,
+                CableIntersectionHits,
+                6.8f,
+                Physics.DefaultRaycastLayers,
+                QueryTriggerInteraction.Ignore);
+
+            float bestDiff = float.MaxValue;
+            bool found = false;
+            Vector3 bestNormal = Vector3.up;
+            float bestY = expectedY;
+
+            for (int i = 0; i < count; i++)
+            {
+                RaycastHit hit = CableIntersectionHits[i];
+                if (hit.collider == null || hit.collider.attachedRigidbody != null) continue;
+                if (hit.normal.y < 0.70f) continue;
+
+                float diff = Mathf.Abs(hit.point.y - expectedY);
+                if (diff < 2.8f && diff < bestDiff)
+                {
+                    bestDiff = diff;
+                    bestY = hit.point.y;
+                    bestNormal = hit.normal;
+                    found = true;
+                }
+            }
+
+            if (found)
+            {
+                pos.y = bestY;
+                up = bestNormal;
+                Vector3 slopeFwd = Vector3.ProjectOnPlane(horizFwd, bestNormal);
+                if (slopeFwd.sqrMagnitude > 0.0001f) fwd = slopeFwd.normalized;
             }
         }
 
