@@ -1397,6 +1397,7 @@ namespace MM2.Vehicle
                 AudioClip drive = LoadVehicleAudio(spec.FolderName, spec.DriveAudioName);
                 AudioClip horn = LoadVehicleAudio(spec.FolderName, spec.HornAudioName);
                 vAudio.SwitchAudioClips(idle, drive, horn);
+                vAudio.SetVehicleProfile(spec.FolderName);
             }
 
             var pj = car.GetComponent<VehiclePaintjob>();
