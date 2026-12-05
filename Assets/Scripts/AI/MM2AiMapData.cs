@@ -65,6 +65,7 @@ namespace MM2.AI
         {
             public int RoadIndex;
             public int PathId;
+            public int TwinPathId = -1;
             public int StartIntersectionId;
             public int EndIntersectionId;
             public float SpeedLimit;
@@ -1265,6 +1266,7 @@ namespace MM2.AI
             PathFlagsById.Clear();
 
             int pos = 4;
+            var mm1NoTrafficFlagByPathId = new Dictionary<int, ushort>(numPaths);
             for (int pIdx = 0; pIdx < numPaths; pIdx++)
             {
                 if (pos + 168 > data.Length) break;
@@ -1278,10 +1280,12 @@ namespace MM2.AI
                 if (recordSize <= 0 || pos + recordSize > data.Length) break;
 
                 ushort controlType = BitConverter.ToUInt16(data, pos + 10);
+                ushort noTrafficOrBridgeFlag = BitConverter.ToUInt16(data, pos + 12);
                 bool isDivided = BitConverter.ToUInt16(data, pos + 16) != 0;
                 int blockedFlag = BitConverter.ToUInt16(data, pos + 22);
                 float speedLimit = BitConverter.ToSingle(data, pos + 28);
                 int twinPathId = BitConverter.ToInt32(data, pos + 64);
+                mm1NoTrafficFlagByPathId[pathId] = noTrafficOrBridgeFlag;
 
                 int arrOff = pos + 76 + 4 * (nLanes + nSw + 1) * nSec;
                 int endIntersectionId = BitConverter.ToInt32(data, arrOff);
@@ -1343,7 +1347,8 @@ namespace MM2.AI
                 }
 
                 bool isOneWay = twinPathId < 0;
-                bool hasTrafficLight = controlType == 1 || controlType == 3;
+                // In MM1 .bai: 0 = stop sign, 1 = traffic light, 3 = uncontrolled / freeflow (motorway interchanges, ramps, bends)
+                bool hasTrafficLight = controlType == 1;
                 bool hasStopSign = controlType == 0;
                 // In MM1 .bai maps (e.g. Chicago), paths with nSw == 0 are off-road park/field/beach shortcuts
                 // (such as the diagonal Grant Park & Lincoln Park cut-throughs). Keep them available for race
@@ -1366,6 +1371,7 @@ namespace MM2.AI
                     upNormals,
                     Array.Empty<short>()
                 );
+                road.TwinPathId = twinPathId;
 
                 if (road.TotalLength > 0.5f)
                 {
@@ -1407,6 +1413,36 @@ namespace MM2.AI
                         );
                         cfRoad.IsContraflowForRacing = true;
                         RaceDirectedRoads.Add(cfRoad);
+                    }
+                }
+            }
+
+            // Filter out wrong-way halves of one-way MM1 ramps/roads: in MM1 .bai, offset +12 is set on
+            // both directions of drawbridges, but set on ONLY the forbidden reverse direction of one-way
+            // highway on-ramps, off-ramps, and garage ramps (while their twin has flag == 0).
+            if (DirectedRoads.Count > 0 && mm1NoTrafficFlagByPathId.Count > 0)
+            {
+                bool removedAny = false;
+                for (int i = DirectedRoads.Count - 1; i >= 0; i--)
+                {
+                    BaiDirectedRoad r = DirectedRoads[i];
+                    if (r.TwinPathId >= 0 &&
+                        mm1NoTrafficFlagByPathId.TryGetValue(r.PathId, out ushort myFlag) &&
+                        myFlag != 0 &&
+                        mm1NoTrafficFlagByPathId.TryGetValue(r.TwinPathId, out ushort twinFlag) &&
+                        twinFlag == 0)
+                    {
+                        r.IsContraflowForRacing = true;
+                        r.DensityMultiplier = 0f;
+                        DirectedRoads.RemoveAt(i);
+                        removedAny = true;
+                    }
+                }
+                if (removedAny)
+                {
+                    for (int i = 0; i < DirectedRoads.Count; i++)
+                    {
+                        DirectedRoads[i].RoadIndex = i;
                     }
                 }
             }
@@ -1725,22 +1761,61 @@ namespace MM2.AI
             if (inter.OutgoingRoads.Count == 0) return null;
             if (inter.OutgoingRoads.Count == 1) return inter.OutgoingRoads[0];
 
-            // Collect non-U-turn roads with positive density
+            // Detect unsignalized divided motorway/freeway interchanges (physical central reservation / jersey barrier)
+            bool interHasHighSpeedDivided = currentRoad.IsDividedOrFreeway && currentRoad.SpeedLimit >= 20f;
+            if (!interHasHighSpeedDivided)
+            {
+                for (int i = 0; i < inter.OutgoingRoads.Count; i++)
+                {
+                    BaiDirectedRoad r = inter.OutgoingRoads[i];
+                    if (r.IsDividedOrFreeway && r.SpeedLimit >= 20f)
+                    {
+                        interHasHighSpeedDivided = true;
+                        break;
+                    }
+                }
+            }
+            bool isDividedMotorwayInterchange =
+                interHasHighSpeedDivided &&
+                !currentRoad.HasTrafficLightAtEnd &&
+                !currentRoad.HasStopSignAtEnd;
+
+            // Collect legal non-U-turn roads with positive density
             var candidates = new List<BaiDirectedRoad>(inter.OutgoingRoads.Count);
             float totalWeight = 0f;
 
             for (int i = 0; i < inter.OutgoingRoads.Count; i++)
             {
                 BaiDirectedRoad next = inter.OutgoingRoads[i];
-                if (next.PathId == currentRoad.PathId && next.EndIntersectionId == currentRoad.StartIntersectionId)
+                float dot = Vector3.Dot(currentRoad.EndTangent, next.StartTangent);
+                bool isUTurn =
+                    (next.PathId == currentRoad.PathId && next.EndIntersectionId == currentRoad.StartIntersectionId) ||
+                    (currentRoad.TwinPathId >= 0 && next.PathId == currentRoad.TwinPathId) ||
+                    (next.EndIntersectionId == currentRoad.StartIntersectionId && dot < -0.65f);
+                if (isUTurn)
                 {
-                    continue; // Avoid U-turn
+                    continue; // Avoid U-turns (handles both MM2 same-PathId and MM1 TwinPathId carriageways)
                 }
                 if (next.DensityMultiplier <= 0.001f) continue;
 
+                if (isDividedMotorwayInterchange)
+                {
+                    if (currentRoad.IsDividedOrFreeway)
+                    {
+                        // Through motorway traffic cannot turn backward across the central reservation
+                        if (dot < 0.15f) continue;
+                    }
+                    else
+                    {
+                        // On-ramp traffic joining a divided motorway must merge forward onto its own carriageway,
+                        // never crossing straight through the central reservation to the opposite side or opposite ramp.
+                        if (!next.IsDividedOrFreeway || dot < 0.15f) continue;
+                    }
+                }
+
                 candidates.Add(next);
                 // Favor continuing straight or gentle turns slightly more than sharp turns
-                float align = Mathf.Clamp01(Vector3.Dot(currentRoad.EndTangent, next.StartTangent) * 0.5f + 0.6f);
+                float align = Mathf.Clamp01(dot * 0.5f + 0.6f);
                 totalWeight += Mathf.Max(0.15f, align * next.DensityMultiplier * next.LaneCount);
             }
 
@@ -1750,7 +1825,12 @@ namespace MM2.AI
                 for (int i = 0; i < inter.OutgoingRoads.Count; i++)
                 {
                     BaiDirectedRoad next = inter.OutgoingRoads[i];
-                    if (next.PathId != currentRoad.PathId)
+                    float dot = Vector3.Dot(currentRoad.EndTangent, next.StartTangent);
+                    bool isUTurn =
+                        (next.PathId == currentRoad.PathId && next.EndIntersectionId == currentRoad.StartIntersectionId) ||
+                        (currentRoad.TwinPathId >= 0 && next.PathId == currentRoad.TwinPathId) ||
+                        (next.EndIntersectionId == currentRoad.StartIntersectionId && dot < -0.65f);
+                    if (!isUTurn)
                     {
                         candidates.Add(next);
                     }
