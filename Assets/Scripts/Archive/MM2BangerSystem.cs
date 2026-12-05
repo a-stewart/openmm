@@ -119,6 +119,8 @@ namespace MM2.Archive
         public Mesh SharedMesh;
         public Material[] SharedMaterials;
         public Bounds MeshBounds;
+        public bool HasBaseBounds;
+        public Bounds BaseBounds;
         public readonly List<MM2BangerPartBundle> BreakParts = new List<MM2BangerPartBundle>();
     }
 
@@ -342,6 +344,33 @@ namespace MM2.Archive
                 SharedMaterials = mainMats,
                 MeshBounds = mainMesh.bounds
             };
+
+            // Measure lower-body (ground-level) footprint for tall overhanging props (streetlamps,
+            // cantilever traffic lights, telephone poles, trees) so their trigger collider stays tightly
+            // on the vertical pole/trunk instead of extending out over traffic lanes under the lamp arm.
+            if (mainMesh.bounds.size.y > 2.8f)
+            {
+                Vector3[] verts = mainMesh.vertices;
+                float cutoffY = mainMesh.bounds.min.y + 2.8f;
+                Vector3 baseMin = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
+                Vector3 baseMax = new Vector3(float.MinValue, float.MinValue, float.MinValue);
+                int baseCount = 0;
+                for (int i = 0; i < verts.Length; i++)
+                {
+                    Vector3 v = verts[i];
+                    if (v.y <= cutoffY)
+                    {
+                        baseMin = Vector3.Min(baseMin, v);
+                        baseMax = Vector3.Max(baseMax, v);
+                        baseCount++;
+                    }
+                }
+                if (baseCount >= 3)
+                {
+                    bundle.HasBaseBounds = true;
+                    bundle.BaseBounds = new Bounds((baseMin + baseMax) * 0.5f, baseMax - baseMin);
+                }
+            }
 
             // Build BREAK01..BREAK08 sub-part meshes if available in this .pkg
             for (int partIdx = 1; partIdx <= 8; partIdx++)
@@ -776,11 +805,31 @@ namespace MM2.Archive
             // Attach trigger BoxCollider sized from pole/mesh bounds so cars never get stopped dead for 1 frame
             var box = go.AddComponent<BoxCollider>();
             Bounds b = bundle.MeshBounds;
+            bool hasNarrowGroundShaft =
+                b.size.y > 2.8f &&
+                bundle.HasBaseBounds &&
+                (bundle.BaseBounds.size.x < b.size.x * 0.6f || bundle.BaseBounds.size.z < b.size.z * 0.6f);
             bool isOverhangingPole = spec.Size.y > 2.5f &&
                                      spec.Size.x < 1.2f &&
                                      spec.Size.z < 1.2f &&
-                                     b.size.x > spec.Size.x * 2.2f;
-            if (isOverhangingPole)
+                                     (b.size.x > spec.Size.x * 2.2f || b.size.z > spec.Size.z * 2.2f);
+            if (hasNarrowGroundShaft)
+            {
+                // Place collider directly on the actual ground-level pole shaft / tree trunk rather than
+                // the full mesh AABB (which includes cantilevered lamp arms or upper foliage overhanging lanes).
+                Bounds baseB = bundle.BaseBounds;
+                float sx = Mathf.Max(baseB.size.x, 0.45f);
+                float sz = Mathf.Max(baseB.size.z, 0.45f);
+                if (spec.IsTreeOrFoliage)
+                {
+                    float trunkWidth = Mathf.Clamp(Mathf.Max(sx, sz), 0.75f, 1.35f);
+                    sx = trunkWidth;
+                    sz = trunkWidth;
+                }
+                box.center = new Vector3(baseB.center.x, b.center.y, baseB.center.z);
+                box.size = new Vector3(sx, Mathf.Max(b.size.y, 1.0f), sz);
+            }
+            else if (isOverhangingPole)
             {
                 // For overhanging streetlamps and cantilever traffic lights, keep the trigger collider on the pole
                 // so vehicles driving underneath the overhanging arm in the road do not falsely hit the pole.
