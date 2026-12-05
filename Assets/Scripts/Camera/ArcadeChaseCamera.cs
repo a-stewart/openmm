@@ -11,7 +11,8 @@ namespace MM2.CameraSystem
         {
             ChaseNear,
             ChaseFar,
-            Bumper
+            Bumper,
+            PovDash
         }
 
         [Header("Target Target")]
@@ -37,10 +38,50 @@ namespace MM2.CameraSystem
 
         private float postEventElapsed;
         private float smoothedDownhillSlope;
+        private Camera cachedCamera;
+        private float defaultNearClip = 0.3f;
+        private float defaultFov = 60f;
+        private bool cameraDefaultsCaptured;
+
+        private void CaptureCameraDefaults()
+        {
+            if (cameraDefaultsCaptured) return;
+            cachedCamera = GetComponent<Camera>();
+            if (cachedCamera != null)
+            {
+                defaultNearClip = Mathf.Max(0.15f, cachedCamera.nearClipPlane);
+                defaultFov = cachedCamera.fieldOfView;
+                cameraDefaultsCaptured = true;
+            }
+        }
+
+        private void SyncDashboard(bool isPostEventOrbit)
+        {
+            if (target == null) return;
+            var dash = target.GetComponent<MM2.Vehicle.MM2VehicleDashboard>();
+            if (dash != null)
+            {
+                dash.SyncWithCamera(cachedCamera, currentMode, isPostEventOrbit);
+            }
+        }
+
+        private void RestoreDefaultCameraLens()
+        {
+            if (cachedCamera == null || !cameraDefaultsCaptured) return;
+            if (!Mathf.Approximately(cachedCamera.nearClipPlane, defaultNearClip))
+            {
+                cachedCamera.nearClipPlane = defaultNearClip;
+            }
+            if (!Mathf.Approximately(cachedCamera.fieldOfView, defaultFov))
+            {
+                cachedCamera.fieldOfView = defaultFov;
+            }
+        }
 
         private void LateUpdate()
         {
             if (target == null) return;
+            CaptureCameraDefaults();
 
             var raceMgr = MM2.UI.MM2RaceManager.Instance;
             bool isSinking = raceMgr != null && raceMgr.IsSinkingInWater;
@@ -118,6 +159,8 @@ namespace MM2.CameraSystem
                     Quaternion desiredRot = Quaternion.LookRotation(toLook, Vector3.up);
                     transform.rotation = Quaternion.Slerp(transform.rotation, desiredRot, Time.deltaTime * rotLerpRate);
                 }
+                RestoreDefaultCameraLens();
+                SyncDashboard(isPostEventOrbit: true);
                 return;
             }
 
@@ -150,6 +193,30 @@ namespace MM2.CameraSystem
             {
                 dynamicOffset.z -= speed * speedElasticity;
             }
+
+            if (currentMode == CameraMode.PovDash)
+            {
+                var dash = target.GetComponent<MM2.Vehicle.MM2VehicleDashboard>();
+                Vector3 povOffset = dash != null ? dash.PovLocalOffset : new Vector3(0f, 1.22f, 0.52f);
+                if (dash != null && !dash.Has3DDashboard)
+                {
+                    // For vehicles without a 3D _dash.pkg (e.g. MM1 cars), sit cleanly over the hood/windshield
+                    povOffset = new Vector3(0f, Mathf.Max(1.28f, povOffset.y), Mathf.Max(0.65f, povOffset.z));
+                }
+
+                transform.position = target.TransformPoint(povOffset);
+                transform.rotation = target.rotation;
+
+                if (cachedCamera != null)
+                {
+                    cachedCamera.nearClipPlane = 0.05f;
+                    cachedCamera.fieldOfView = dash != null ? dash.PovFieldOfView : 68f;
+                }
+                SyncDashboard(isPostEventOrbit: false);
+                return;
+            }
+
+            RestoreDefaultCameraLens();
 
             if (currentMode == CameraMode.Bumper)
             {
@@ -208,6 +275,8 @@ namespace MM2.CameraSystem
                 Quaternion targetRot = Quaternion.LookRotation(lookTarget - transform.position, Vector3.up);
                 transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, Time.deltaTime * followRotationDamping);
             }
+
+            SyncDashboard(isPostEventOrbit: false);
         }
 
         private Vector3 EnsureAboveGround(Vector3 carPos, Vector3 camPos, float minClearance)
@@ -377,7 +446,7 @@ namespace MM2.CameraSystem
 #endif
             if (switchView)
             {
-                currentMode = (CameraMode)(((int)currentMode + 1) % 3);
+                currentMode = (CameraMode)(((int)currentMode + 1) % 4);
             }
         }
     }

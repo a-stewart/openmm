@@ -2312,9 +2312,14 @@ namespace MM2.UI
                 gearRawImage.texture = gearTex;
             }
 
-            // Compute RPM within the active gear band
+            // Use live physics engine RPM when available so the HUD rev bar matches the 3D cockpit tachometer exactly
             float targetRpm01;
-            if (isReversing)
+            if (car.ActivePhysicsEngine != null && car.ActivePhysicsEngine.Telemetry.EngineMaxRpm > 500f)
+            {
+                var t = car.ActivePhysicsEngine.Telemetry;
+                targetRpm01 = Mathf.Clamp01(t.EngineRpm / t.EngineMaxRpm);
+            }
+            else if (isReversing)
             {
                 targetRpm01 = Mathf.Clamp(0.16f + (speedMph / 35f) * 0.72f + Mathf.Abs(throttle) * 0.10f, 0.14f, 0.95f);
             }

@@ -1661,5 +1661,189 @@ namespace MM2.Archive
             MaterialCache[cacheKey] = mat;
             return mat;
         }
+
+        /// <summary>
+        /// Builds a single 3D cockpit/dashboard sub-part from a loaded `<car>_dash.pkg`.
+        /// Subtracts `pivotUnity` from every vertex so rotating the returned Transform pivots around `pivotUnity`.
+        /// </summary>
+        public static GameObject BuildRuntimeDashboardPart(
+            ParsedPkg dashPkg,
+            string chunkName,
+            Transform parent,
+            Vector3 pivotUnity,
+            out Bounds rawUnityBounds,
+            int renderQueueOffset = 0)
+        {
+            rawUnityBounds = default;
+            if (dashPkg == null || string.IsNullOrEmpty(chunkName)) return null;
+
+            List<PkgSection> sections = null;
+            if (!dashPkg.GeometryChunks.TryGetValue(chunkName, out sections))
+            {
+                // Case-insensitive fallback (dash chunks are lowercase e.g. "dash_H", "speed_needle_H")
+                foreach (var kv in dashPkg.GeometryChunks)
+                {
+                    if (string.Equals(kv.Key, chunkName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        sections = kv.Value;
+                        break;
+                    }
+                }
+            }
+
+            if (sections == null || sections.Count == 0) return null;
+
+            var allPositions = new List<Vector3>();
+            var allNormals = new List<Vector3>();
+            var allUVs = new List<Vector2>();
+            var submeshBuckets = new Dictionary<int, List<int>>();
+            var shaderOffsetOrder = new List<int>();
+
+            Vector3 bMin = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
+            Vector3 bMax = new Vector3(float.MinValue, float.MinValue, float.MinValue);
+
+            foreach (PkgSection sec in sections)
+            {
+                int sOff = sec.ShaderOffset;
+                if (!submeshBuckets.TryGetValue(sOff, out List<int> triBucket))
+                {
+                    triBucket = new List<int>();
+                    submeshBuckets[sOff] = triBucket;
+                    shaderOffsetOrder.Add(sOff);
+                }
+
+                int baseVert = allPositions.Count;
+                for (int i = 0; i < sec.Positions.Count; i++)
+                {
+                    Vector3 p = sec.Positions[i];
+                    Vector3 n = sec.Normals[i];
+                    Vector3 up = new Vector3(p.x, p.y, -p.z);
+                    bMin = Vector3.Min(bMin, up);
+                    bMax = Vector3.Max(bMax, up);
+
+                    allPositions.Add(up - pivotUnity);
+                    allNormals.Add(new Vector3(n.x, n.y, -n.z));
+                    allUVs.Add(sec.UVs[i]);
+                }
+
+                for (int i = 0; i + 2 < sec.Triangles.Count; i += 3)
+                {
+                    triBucket.Add(baseVert + sec.Triangles[i]);
+                    triBucket.Add(baseVert + sec.Triangles[i + 2]);
+                    triBucket.Add(baseVert + sec.Triangles[i + 1]);
+                }
+            }
+
+            if (allPositions.Count == 0 || shaderOffsetOrder.Count == 0) return null;
+
+            rawUnityBounds = new Bounds((bMin + bMax) * 0.5f, bMax - bMin);
+
+            GameObject go = new GameObject(chunkName);
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = Vector3.zero;
+            go.transform.localRotation = Quaternion.identity;
+
+            Mesh mesh = new Mesh
+            {
+                name = $"{dashPkg.BaseName}_{chunkName}",
+                indexFormat = IndexFormat.UInt32
+            };
+            mesh.SetVertices(allPositions);
+            mesh.SetNormals(allNormals);
+            mesh.SetUVs(0, allUVs);
+            mesh.subMeshCount = shaderOffsetOrder.Count;
+
+            for (int s = 0; s < shaderOffsetOrder.Count; s++)
+            {
+                mesh.SetTriangles(submeshBuckets[shaderOffsetOrder[s]], s, false);
+            }
+            mesh.RecalculateBounds();
+
+            var mf = go.AddComponent<MeshFilter>();
+            mf.sharedMesh = mesh;
+
+            var mr = go.AddComponent<MeshRenderer>();
+            mr.shadowCastingMode = ShadowCastingMode.Off;
+            mr.receiveShadows = false;
+
+            Material[] mats = new Material[shaderOffsetOrder.Count];
+            for (int s = 0; s < shaderOffsetOrder.Count; s++)
+            {
+                int sIdx = shaderOffsetOrder[s];
+                PkgShaderEntry entry = (dashPkg.Shaders != null && sIdx >= 0 && sIdx < dashPkg.Shaders.Count)
+                    ? dashPkg.Shaders[sIdx]
+                    : default;
+                mats[s] = GetOrCreateDashboardMaterial(dashPkg.BaseName, entry, renderQueueOffset);
+            }
+            mr.sharedMaterials = mats;
+            return go;
+        }
+
+        private static Material GetOrCreateDashboardMaterial(string pkgBaseName, PkgShaderEntry entry, int renderQueueOffset)
+        {
+            string texName = entry.TextureName ?? string.Empty;
+            string cacheKey = $"DASH_ALPHA|{pkgBaseName}|{texName}|{entry.DiffuseColor.r}_{entry.DiffuseColor.g}_{entry.DiffuseColor.b}|{renderQueueOffset}";
+            if (MaterialCache.TryGetValue(cacheKey, out Material cached) && cached != null)
+            {
+                return cached;
+            }
+
+            // Use Sprites/Default: always included in standalone builds (never stripped),
+            // double-sided (Cull Off), unlit, and provides smooth alpha blending for steering wheels,
+            // dashboard cutouts, roof frames, and gauge needles.
+            Shader shader = Shader.Find("Sprites/Default");
+            if (shader == null) shader = Shader.Find("Universal Render Pipeline/Unlit");
+            if (shader == null) shader = Shader.Find("Universal Render Pipeline/Lit");
+
+            Material mat = new Material(shader)
+            {
+                name = string.IsNullOrEmpty(texName) ? $"DashMat_{pkgBaseName}_Color" : $"DashMat_{texName}"
+            };
+            if (mat.HasProperty("_Cull")) mat.SetFloat("_Cull", 0f);
+
+            MM2RuntimeDecoders.DecodedTextureInfo texInfo = default;
+            if (!string.IsNullOrEmpty(texName))
+            {
+                texInfo = MM2RuntimeDecoders.LoadTexture(texName);
+                Texture2D uiTex = MM2RuntimeDecoders.LoadUiTexture(texName);
+                if (uiTex != null)
+                {
+                    texInfo.Texture = uiTex;
+                }
+            }
+
+            if (texInfo.Texture != null)
+            {
+                texInfo.Texture.wrapMode = TextureWrapMode.Clamp;
+                mat.mainTexture = texInfo.Texture;
+                if (mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", texInfo.Texture);
+                if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", texInfo.Texture);
+                if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", Color.white);
+                if (mat.HasProperty("_Color")) mat.SetColor("_Color", Color.white);
+                mat.color = Color.white;
+            }
+            else
+            {
+                Color baseCol = entry.DiffuseColor;
+                if (baseCol.r == 0f && baseCol.g == 0f && baseCol.b == 0f && baseCol.a == 0f)
+                {
+                    baseCol = new Color(0.15f, 0.15f, 0.16f, 1f);
+                }
+                if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", baseCol);
+                if (mat.HasProperty("_Color")) mat.SetColor("_Color", baseCol);
+                mat.color = baseCol;
+            }
+
+            if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
+            if (mat.HasProperty("_SrcBlend")) mat.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
+            if (mat.HasProperty("_DstBlend")) mat.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
+            if (mat.HasProperty("_ZWrite")) mat.SetFloat("_ZWrite", 0f);
+            mat.SetShaderPassEnabled("DepthOnly", false);
+            mat.SetShaderPassEnabled("ShadowCaster", false);
+            mat.renderQueue = (int)RenderQueue.Transparent + renderQueueOffset;
+
+            MaterialCache[cacheKey] = mat;
+            return mat;
+        }
     }
 }

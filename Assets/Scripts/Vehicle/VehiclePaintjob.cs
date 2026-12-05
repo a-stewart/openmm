@@ -1397,7 +1397,7 @@ namespace MM2.Vehicle
                 AudioClip drive = LoadVehicleAudio(spec.FolderName, spec.DriveAudioName);
                 AudioClip horn = LoadVehicleAudio(spec.FolderName, spec.HornAudioName);
                 vAudio.SwitchAudioClips(idle, drive, horn);
-                vAudio.SetVehicleProfile(spec.FolderName);
+                vAudio.SetVehicleProfile(spec.BaseName);
             }
 
             var pj = car.GetComponent<VehiclePaintjob>();
@@ -1409,6 +1409,10 @@ namespace MM2.Vehicle
             if (vDamage == null) vDamage = car.gameObject.AddComponent<MM2VehicleDamage>();
             vDamage.ConfigureFromSpec(spec, isPlayer: true);
             car.VehicleDamage = vDamage;
+
+            var vDash = car.GetComponent<MM2VehicleDashboard>();
+            if (vDash == null) vDash = car.gameObject.AddComponent<MM2VehicleDashboard>();
+            vDash.ConfigureForVehicle(spec.BaseName);
         }
 
         private static AudioClip LoadVehicleAudio(string folderName, string clipNameWithoutExt)

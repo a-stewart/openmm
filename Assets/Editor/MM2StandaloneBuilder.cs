@@ -214,6 +214,16 @@ namespace MM2.Editor
             if (urpUnlit != null)
             {
                 createdAny |= EnsureMaterialAsset($"{folderPath}/Keep_URP_Unlit.mat", urpUnlit, null);
+                createdAny |= EnsureMaterialAsset($"{folderPath}/Keep_URP_Unlit_AlphaClip.mat", urpUnlit, mat =>
+                {
+                    if (mat.HasProperty("_AlphaClip")) mat.SetFloat("_AlphaClip", 1f);
+                    mat.EnableKeyword("_ALPHATEST_ON");
+                });
+                createdAny |= EnsureMaterialAsset($"{folderPath}/Keep_URP_Unlit_Transparent.mat", urpUnlit, mat =>
+                {
+                    if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
+                    mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                });
             }
 
             if (createdAny)
