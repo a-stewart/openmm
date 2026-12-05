@@ -1,3 +1,6 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
 using UnityEngine;
 #if ENABLE_INPUT_SYSTEM
 using UnityEngine.InputSystem;
@@ -33,6 +36,22 @@ namespace MM2.Vehicle
         [Tooltip("Maximum engine pitch at top speed")]
         public float maxPitch = 2.2f;
 
+        private struct EngineSampleBand
+        {
+            public AudioClip Clip;
+            public AudioSource Source;
+            public float MinVolume;
+            public float MaxVolume;
+            public float FadeInStartRpm;
+            public float FadeInEndRpm;
+            public float FadeOutStartRpm;
+            public float FadeOutEndRpm;
+            public float MinPitch;
+            public float MaxPitch;
+            public float PitchStartRpm;
+            public float PitchEndRpm;
+        }
+
         private ArcadeVehicleController controller;
         private AudioSource idleSource;
         private AudioSource driveSource;
@@ -42,6 +61,17 @@ namespace MM2.Vehicle
         private AudioSource suspensionSource;
         private AudioSource heavyReverseSource;
         private AudioSource heavyAirBrakeSource;
+        private AudioSource gearShiftSource;
+        private AudioSource reverseWhineSource;
+
+        private readonly List<EngineSampleBand> multiSampleBands = new List<EngineSampleBand>(6);
+        private bool usingMultiSampleEngine;
+        private AudioClip gearShiftClip;
+        private float gearShiftVolume = 0.55f;
+        private AudioClip reverseWhineClip;
+        private float reverseWhineVolume = 0.45f;
+        private int lastObservedSimGear = -1;
+        private float lastGearShiftSoundTime = -10f;
 
         private AudioClip sirenClip;
 
@@ -99,6 +129,9 @@ namespace MM2.Vehicle
             heavyReverseSource.volume = 0f;
 
             heavyAirBrakeSource = CreateAudioSource(loop: false, spatialBlend: 0.45f);
+            gearShiftSource = CreateAudioSource(loop: false, spatialBlend: 0.35f);
+            reverseWhineSource = CreateAudioSource(loop: true, spatialBlend: 0.40f);
+            reverseWhineSource.volume = 0f;
 
             if (engineIdleClip != null)
             {
@@ -138,10 +171,182 @@ namespace MM2.Vehicle
 
             wasBrakingHard = false;
             peakSpeedBeforeBrakeMph = 0f;
+            lastObservedSimGear = -1;
             if (heavyReverseSource != null && heavyReverseSource.isPlaying)
             {
                 heavyReverseSource.Stop();
             }
+            if (reverseWhineSource != null && reverseWhineSource.isPlaying)
+            {
+                reverseWhineSource.Stop();
+            }
+
+            TryLoadMultiSampleEngineProfile(activeVehicleBasename);
+        }
+
+        private void ClearMultiSampleBands()
+        {
+            for (int i = 0; i < multiSampleBands.Count; i++)
+            {
+                if (multiSampleBands[i].Source != null)
+                {
+                    multiSampleBands[i].Source.Stop();
+                    multiSampleBands[i].Source.volume = 0f;
+                }
+            }
+            multiSampleBands.Clear();
+            usingMultiSampleEngine = false;
+        }
+
+        private void TryLoadMultiSampleEngineProfile(string vehicleBasename)
+        {
+            ClearMultiSampleBands();
+            gearShiftClip = null;
+            reverseWhineClip = null;
+
+            if (string.IsNullOrEmpty(vehicleBasename)) return;
+
+            string mappedBase = vehicleBasename switch
+            {
+                "vpdblbus" => "vpddbus",
+                "vphumvee" => "vp4x4",
+                "vpfire" => "vpsemi",
+                _ => vehicleBasename
+            };
+
+            string csvText = MM2ArchiveSystem.ReadFileText($"aud/cardata/player/{mappedBase}.csv");
+            if (string.IsNullOrEmpty(csvText) && !string.Equals(mappedBase, vehicleBasename, StringComparison.Ordinal))
+            {
+                csvText = MM2ArchiveSystem.ReadFileText($"aud/cardata/player/{vehicleBasename}.csv");
+            }
+            if (string.IsNullOrEmpty(csvText))
+            {
+                // Keep subtle fallback shift & reverse whine clips even for MM1/mod vehicles without an MM2 engine CSV
+                gearShiftClip = isHeavyVehicle
+                    ? LoadFirstAvailableClip("truckgearshift.22k", "truckgearshift", "camerogearchange.22k")
+                    : LoadFirstAvailableClip("camerogearchange.22k", "camerogearchange");
+                gearShiftVolume = isHeavyVehicle ? 0.42f : 0.24f;
+                reverseWhineClip = LoadFirstAvailableClip("reverse.22k", "reverse");
+                reverseWhineVolume = 0.28f;
+                return;
+            }
+
+            string[] lines = csvText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            int headerIdx = -1;
+
+            // Parse Row 1 header (horn & clutch/gearshift/reverse clip)
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                if (line.Length == 0) continue;
+                if (line.StartsWith("Engine wave name", StringComparison.OrdinalIgnoreCase))
+                {
+                    headerIdx = i;
+                    break;
+                }
+                if (line.StartsWith("Horn wave name", StringComparison.OrdinalIgnoreCase)) continue;
+
+                string[] cols = line.Split(',');
+                if (cols.Length >= 6)
+                {
+                    string clutchName = cols[4].Trim();
+                    float clutchVol = ParseCsvFloat(cols[5], 0.85f);
+                    if (!string.IsNullOrEmpty(clutchName))
+                    {
+                        AudioClip cClip = LoadFirstAvailableClip($"{clutchName}.22k", clutchName);
+                        if (cClip != null)
+                        {
+                            string clLow = clutchName.ToLowerInvariant();
+                            if (clLow.Contains("shift") || clLow.Contains("gear"))
+                            {
+                                gearShiftClip = cClip;
+                                gearShiftVolume = Mathf.Clamp(clutchVol * 0.55f, 0.20f, 0.65f);
+                            }
+                            else if (clLow.Contains("reverse"))
+                            {
+                                reverseWhineClip = cClip;
+                                reverseWhineVolume = Mathf.Clamp(clutchVol * 0.36f, 0.18f, 0.45f);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (gearShiftClip == null)
+            {
+                gearShiftClip = isHeavyVehicle
+                    ? LoadFirstAvailableClip("truckgearshift.22k", "truckgearshift", "camerogearchange.22k")
+                    : LoadFirstAvailableClip("camerogearchange.22k", "camerogearchange");
+                gearShiftVolume = isHeavyVehicle ? 0.42f : 0.24f;
+            }
+            if (reverseWhineClip == null)
+            {
+                reverseWhineClip = LoadFirstAvailableClip("reverse.22k", "reverse");
+                reverseWhineVolume = 0.28f;
+            }
+
+            if (headerIdx < 0) return;
+
+            var parsedBands = new List<EngineSampleBand>(6);
+            for (int i = headerIdx + 1; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                if (line.Length == 0) continue;
+                string[] cols = line.Split(',');
+                if (cols.Length < 11) continue;
+
+                string waveName = cols[0].Trim();
+                if (string.IsNullOrEmpty(waveName)) continue;
+
+                AudioClip clip = LoadFirstAvailableClip($"{waveName}.22k", $"{waveName}.11k", waveName);
+                if (clip == null) continue;
+
+                var band = new EngineSampleBand
+                {
+                    Clip = clip,
+                    MinVolume = Mathf.Clamp01(ParseCsvFloat(cols[1], 0.5f)),
+                    MaxVolume = Mathf.Clamp01(ParseCsvFloat(cols[2], 0.9f)),
+                    FadeInStartRpm = ParseCsvFloat(cols[3], 1f),
+                    FadeInEndRpm = ParseCsvFloat(cols[4], 1000f),
+                    FadeOutStartRpm = ParseCsvFloat(cols[5], 4000f),
+                    FadeOutEndRpm = ParseCsvFloat(cols[6], 8000f),
+                    MinPitch = Mathf.Clamp(ParseCsvFloat(cols[7], 0.7f), 0.35f, 3.0f),
+                    MaxPitch = Mathf.Clamp(ParseCsvFloat(cols[8], 2.0f), 0.5f, 3.5f),
+                    PitchStartRpm = ParseCsvFloat(cols[9], 1f),
+                    PitchEndRpm = ParseCsvFloat(cols[10], 8000f)
+                };
+                parsedBands.Add(band);
+            }
+
+            if (parsedBands.Count < 2) return;
+
+            for (int i = 0; i < parsedBands.Count; i++)
+            {
+                EngineSampleBand band = parsedBands[i];
+                AudioSource src = CreateAudioSource(loop: true, spatialBlend: 0.5f);
+                src.clip = band.Clip;
+                src.volume = 0f;
+                src.pitch = 1f;
+                if (gameObject.activeInHierarchy) src.Play();
+                band.Source = src;
+                multiSampleBands.Add(band);
+            }
+
+            usingMultiSampleEngine = multiSampleBands.Count >= 2;
+            if (usingMultiSampleEngine)
+            {
+                if (idleSource != null) idleSource.volume = 0f;
+                if (driveSource != null) driveSource.volume = 0f;
+            }
+        }
+
+        private static float ParseCsvFloat(string s, float fallback)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return fallback;
+            return float.TryParse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float v) &&
+                   !float.IsNaN(v) && !float.IsInfinity(v)
+                ? v
+                : fallback;
         }
 
         public void SwitchAudioClips(AudioClip newIdle, AudioClip newDrive, AudioClip newHorn)
@@ -152,7 +357,7 @@ namespace MM2.Vehicle
                 if (idleSource != null)
                 {
                     idleSource.clip = newIdle;
-                    if (gameObject.activeInHierarchy) idleSource.Play();
+                    if (!usingMultiSampleEngine && gameObject.activeInHierarchy) idleSource.Play();
                 }
             }
 
@@ -162,7 +367,7 @@ namespace MM2.Vehicle
                 if (driveSource != null)
                 {
                     driveSource.clip = newDrive;
-                    if (gameObject.activeInHierarchy) driveSource.Play();
+                    if (!usingMultiSampleEngine && gameObject.activeInHierarchy) driveSource.Play();
                 }
             }
 
@@ -229,28 +434,40 @@ namespace MM2.Vehicle
             float speedRatio = Mathf.Clamp01(speedMph / Mathf.Max(1f, controller.maxSpeedMph));
             float throttle = Mathf.Abs(controller.CurrentThrottle);
 
-            // Dynamically blend pitch between idle and high rev
-            float targetPitch = Mathf.Lerp(minPitch, maxPitch, (speedRatio * 0.7f) + (throttle * 0.3f));
-
             // Add subtle engine sputter/flutter when smoking & heavily damaged
+            float damagePitchOffset = 0f;
             if (dmg != null && dmg.Damage01 > 0.60f)
             {
                 float sputterStrength = Mathf.InverseLerp(0.60f, 1.0f, dmg.Damage01) * 0.14f;
                 float flutter = Mathf.Sin(Time.time * 34f) * 0.6f + Mathf.Sin(Time.time * 53f) * 0.4f;
-                targetPitch = Mathf.Max(0.45f, targetPitch + flutter * sputterStrength);
+                damagePitchOffset = flutter * sputterStrength;
             }
 
-            if (idleSource != null)
+            if (usingMultiSampleEngine && multiSampleBands.Count >= 2)
             {
-                idleSource.pitch = Mathf.Lerp(idleSource.pitch, targetPitch, Time.deltaTime * 6f);
-                idleSource.volume = Mathf.Lerp(0.8f, 0.2f, speedRatio);
+                UpdateMultiSampleEngine(speedRatio, throttle, damagePitchOffset);
+            }
+            else
+            {
+                // Dynamically blend pitch between idle and high rev (MM1 & mod vehicle fallback)
+                float targetPitch = Mathf.Max(0.45f, Mathf.Lerp(minPitch, maxPitch, (speedRatio * 0.7f) + (throttle * 0.3f)) + damagePitchOffset);
+
+                if (idleSource != null)
+                {
+                    if (!idleSource.isPlaying && idleSource.clip != null) idleSource.Play();
+                    idleSource.pitch = Mathf.Lerp(idleSource.pitch, targetPitch, Time.deltaTime * 6f);
+                    idleSource.volume = Mathf.Lerp(0.8f, 0.2f, speedRatio);
+                }
+
+                if (driveSource != null)
+                {
+                    if (!driveSource.isPlaying && driveSource.clip != null) driveSource.Play();
+                    driveSource.pitch = Mathf.Lerp(driveSource.pitch, targetPitch, Time.deltaTime * 6f);
+                    driveSource.volume = Mathf.Lerp(0.2f, 1.0f, (speedRatio * 0.6f) + (throttle * 0.4f));
+                }
             }
 
-            if (driveSource != null)
-            {
-                driveSource.pitch = Mathf.Lerp(driveSource.pitch, targetPitch, Time.deltaTime * 6f);
-                driveSource.volume = Mathf.Lerp(0.2f, 1.0f, (speedRatio * 0.6f) + (throttle * 0.4f));
-            }
+            UpdateGearShiftAndReverseWhine(speedMph);
 
             // Probe ground material periodically for surface-aware tire squeal & rolling sound
             if (Time.time >= nextSurfaceProbeTime)
@@ -265,8 +482,109 @@ namespace MM2.Vehicle
             UpdateHornAndSirenInput();
         }
 
+        private void UpdateMultiSampleEngine(float speedRatio, float throttle, float damagePitchOffset)
+        {
+            if (idleSource != null && idleSource.volume > 0f) idleSource.volume = 0f;
+            if (driveSource != null && driveSource.volume > 0f) driveSource.volume = 0f;
+
+            float simRpm = controller.CurrentEngineRPM;
+            if (simRpm < 300f)
+            {
+                simRpm = Mathf.Lerp(850f, 6500f, speedRatio * 0.75f + throttle * 0.25f);
+            }
+
+            // Normalize sum of band weights so multi-band overlap stays balanced without clipping
+            float totalWeight = 0f;
+            for (int i = 0; i < multiSampleBands.Count; i++)
+            {
+                EngineSampleBand b = multiSampleBands[i];
+                float fadeIn = (b.FadeInEndRpm > b.FadeInStartRpm)
+                    ? Mathf.Clamp01((simRpm - b.FadeInStartRpm) / (b.FadeInEndRpm - b.FadeInStartRpm))
+                    : (simRpm >= b.FadeInStartRpm ? 1f : 0f);
+                float fadeOut = (b.FadeOutEndRpm > b.FadeOutStartRpm)
+                    ? 1f - Mathf.Clamp01((simRpm - b.FadeOutStartRpm) / (b.FadeOutEndRpm - b.FadeOutStartRpm))
+                    : (simRpm <= b.FadeOutEndRpm ? 1f : 0f);
+                totalWeight += Mathf.Clamp01(fadeIn * fadeOut);
+            }
+
+            float normScale = totalWeight > 1.25f ? (1.15f / totalWeight) : 0.92f;
+            float loadScale = Mathf.Lerp(0.72f, 1.0f, throttle * 0.65f + speedRatio * 0.35f);
+
+            for (int i = 0; i < multiSampleBands.Count; i++)
+            {
+                EngineSampleBand b = multiSampleBands[i];
+                if (b.Source == null) continue;
+                if (!b.Source.isPlaying && b.Clip != null) b.Source.Play();
+
+                float fadeIn = (b.FadeInEndRpm > b.FadeInStartRpm)
+                    ? Mathf.Clamp01((simRpm - b.FadeInStartRpm) / (b.FadeInEndRpm - b.FadeInStartRpm))
+                    : (simRpm >= b.FadeInStartRpm ? 1f : 0f);
+                float fadeOut = (b.FadeOutEndRpm > b.FadeOutStartRpm)
+                    ? 1f - Mathf.Clamp01((simRpm - b.FadeOutStartRpm) / (b.FadeOutEndRpm - b.FadeOutStartRpm))
+                    : (simRpm <= b.FadeOutEndRpm ? 1f : 0f);
+                float bandFade = Mathf.Clamp01(fadeIn * fadeOut);
+
+                float pitchT = (b.PitchEndRpm > b.PitchStartRpm)
+                    ? Mathf.Clamp01((simRpm - b.PitchStartRpm) / (b.PitchEndRpm - b.PitchStartRpm))
+                    : 0f;
+                float targetPitch = Mathf.Clamp(Mathf.Lerp(b.MinPitch, b.MaxPitch, pitchT) + damagePitchOffset, 0.42f, 2.75f);
+                float targetVol = bandFade * Mathf.Lerp(b.MinVolume, b.MaxVolume, loadScale) * normScale;
+
+                b.Source.pitch = Mathf.Lerp(b.Source.pitch, targetPitch, Time.deltaTime * 10f);
+                b.Source.volume = Mathf.Lerp(b.Source.volume, targetVol, Time.deltaTime * 10f);
+            }
+        }
+
+        private void UpdateGearShiftAndReverseWhine(float speedMph)
+        {
+            int curGear = controller.CurrentSimGear;
+            if (lastObservedSimGear >= 2 && curGear >= 2 && curGear != lastObservedSimGear)
+            {
+                if (gearShiftSource != null && gearShiftClip != null && speedMph > 6f && Time.time - lastGearShiftSoundTime >= 0.28f)
+                {
+                    lastGearShiftSoundTime = Time.time;
+                    bool upshift = curGear > lastObservedSimGear;
+                    gearShiftSource.pitch = upshift ? UnityEngine.Random.Range(0.96f, 1.06f) : UnityEngine.Random.Range(0.84f, 0.94f);
+                    gearShiftSource.PlayOneShot(gearShiftClip, gearShiftVolume);
+                }
+            }
+            lastObservedSimGear = curGear;
+
+            if (reverseWhineSource != null && reverseWhineClip != null)
+            {
+                bool reversingFast = controller.IsReversing && speedMph > 2.0f && !isHeavyVehicle;
+                if (reversingFast)
+                {
+                    if (reverseWhineSource.clip != reverseWhineClip) reverseWhineSource.clip = reverseWhineClip;
+                    float revT = Mathf.Clamp01((speedMph - 2f) / 32f);
+                    reverseWhineSource.pitch = Mathf.Lerp(0.75f, 1.65f, revT);
+                    reverseWhineSource.volume = Mathf.Lerp(reverseWhineSource.volume, revT * reverseWhineVolume, Time.deltaTime * 8f);
+                    if (!reverseWhineSource.isPlaying) reverseWhineSource.Play();
+                }
+                else
+                {
+                    reverseWhineSource.volume = Mathf.MoveTowards(reverseWhineSource.volume, 0f, Time.deltaTime * 4f);
+                    if (reverseWhineSource.volume <= 0.005f && reverseWhineSource.isPlaying)
+                    {
+                        reverseWhineSource.Stop();
+                    }
+                }
+            }
+        }
+
         private void SilenceAllLoops()
         {
+            for (int i = 0; i < multiSampleBands.Count; i++)
+            {
+                if (multiSampleBands[i].Source != null)
+                {
+                    multiSampleBands[i].Source.volume = Mathf.MoveTowards(multiSampleBands[i].Source.volume, 0f, Time.deltaTime * 3f);
+                }
+            }
+            if (reverseWhineSource != null)
+            {
+                reverseWhineSource.volume = Mathf.MoveTowards(reverseWhineSource.volume, 0f, Time.deltaTime * 4f);
+            }
             if (idleSource != null) idleSource.volume = Mathf.MoveTowards(idleSource.volume, 0f, Time.deltaTime * 3f);
             if (driveSource != null) driveSource.volume = Mathf.MoveTowards(driveSource.volume, 0f, Time.deltaTime * 3f);
             if (skidSource != null) skidSource.volume = Mathf.MoveTowards(skidSource.volume, 0f, Time.deltaTime * 5f);
@@ -397,7 +715,7 @@ namespace MM2.Vehicle
                 float airSeverity = landedHard ? Mathf.Clamp01((prevAirborne - 0.12f) / 0.75f) : 0f;
                 float compSeverity = Mathf.Clamp01((maxCompRate - 2.0f) / 6.0f);
                 float vol = Mathf.Lerp(0.24f, 0.72f, Mathf.Max(airSeverity, compSeverity));
-                suspensionSource.pitch = Random.Range(0.88f, 1.10f);
+                suspensionSource.pitch = UnityEngine.Random.Range(0.88f, 1.10f);
                 suspensionSource.PlayOneShot(suspensionThumpClip, vol);
             }
         }
@@ -467,7 +785,7 @@ namespace MM2.Vehicle
             if (clip == null) return;
 
             lastAirBrakeTime = Time.time;
-            heavyAirBrakeSource.pitch = Random.Range(0.94f, 1.06f);
+            heavyAirBrakeSource.pitch = UnityEngine.Random.Range(0.94f, 1.06f);
             heavyAirBrakeSource.PlayOneShot(clip, Mathf.Lerp(0.32f, 0.65f, intensity01));
         }
 

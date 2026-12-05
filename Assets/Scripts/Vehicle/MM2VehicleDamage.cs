@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using UnityEngine;
 using MM2.Archive;
 using MM2.AI;
@@ -82,6 +83,19 @@ namespace MM2.Vehicle
         // Cached audio clip lookup
         private static readonly Dictionary<string, AudioClip> _clipCache =
             new Dictionary<string, AudioClip>(StringComparer.OrdinalIgnoreCase);
+
+        private struct ImpactSampleSpec
+        {
+            public string ClipStem;
+            public float MinVolume;
+            public float MaxVolume;
+            public float MinForce;
+            public float MaxForce;
+            public float Frequency;
+        }
+
+        private static Dictionary<int, List<ImpactSampleSpec>> _impactSamplesByAudioId;
+        private static bool _impactCsvAttempted;
 
         private static readonly string[] SoftImpactStems = { "carimpactsoft1", "carimpactsoft3" };
         private static readonly string[] MedImpactStems = { "carimpactmed1", "carimpactmed2" };
@@ -260,13 +274,24 @@ namespace MM2.Vehicle
                 _recentColliderHitTimes[id] = Time.time;
             }
 
+            int propAudioId = -1;
+            if (propCollider != null)
+            {
+                var banger = propCollider.GetComponentInParent<MM2BangerProp>();
+                if (banger != null && banger.Spec != null)
+                {
+                    propAudioId = banger.Spec.AudioId;
+                }
+            }
+
             ApplyCollisionImpact(
                 hitPoint,
                 hitNormal,
                 impactSpeedMps,
                 Mathf.Max(5f, propMassKg),
                 isImmovableWorld: false,
-                isProp: true
+                isProp: true,
+                impactAudioId: propAudioId
             );
         }
 
@@ -468,13 +493,23 @@ namespace MM2.Vehicle
 
             if (effectiveSpeedMps < 3.0f) return;
 
+            int collisionAudioId = isImmovableWorld ? 0 : -1;
+            if (isImmovableWorld && otherCol != null)
+            {
+                string colName = otherCol.name.ToLowerInvariant();
+                if (colName.Contains("glass") || colName.Contains("win")) collisionAudioId = 23;
+                else if (colName.Contains("wood") || colName.Contains("fence") || colName.Contains("bench")) collisionAudioId = 6;
+                else if (colName.Contains("rail") || colName.Contains("sign") || colName.Contains("gantry")) collisionAudioId = 2;
+            }
+
             bool damaged = ApplyCollisionImpact(
                 bestHitPoint,
                 bestHitNormal,
                 effectiveSpeedMps,
                 otherMassKg,
                 isImmovableWorld,
-                isProp
+                isProp,
+                impactAudioId: collisionAudioId
             );
 
             if (damaged)
@@ -575,7 +610,8 @@ namespace MM2.Vehicle
             float effectiveSpeedMps,
             float otherMassKg,
             bool isImmovableWorld,
-            bool isProp
+            bool isProp,
+            int impactAudioId = -1
         )
         {
             if (IsTotaled) return false;
@@ -609,7 +645,7 @@ namespace MM2.Vehicle
                 // Even if below damage threshold, play a soft scuff sound if noticeable
                 if (effectiveSpeedMps > 3.8f)
                 {
-                    PlayImpactSound(0.15f);
+                    PlayImpactSound(0.15f, rawImpulse, impactAudioId);
                 }
                 return false;
             }
@@ -657,7 +693,7 @@ namespace MM2.Vehicle
 
             // Normalized impact severity (0..1) for audio and collision VFX selection
             float impactSeverity01 = Mathf.Clamp01(damageDelta / (MaxDamage * 0.10f));
-            PlayImpactSound(impactSeverity01);
+            PlayImpactSound(impactSeverity01, rawImpulse, impactAudioId);
 
             if (!isProp && impactSeverity01 >= 0.30f)
             {
@@ -1355,11 +1391,120 @@ namespace MM2.Vehicle
             _wobbleLoopSource.pitch = Mathf.Lerp(0.75f, 1.35f, speedFactor);
         }
 
-        private void PlayImpactSound(float severity01)
+        private static void EnsureImpactAudioTableLoaded()
+        {
+            if (_impactCsvAttempted) return;
+            _impactCsvAttempted = true;
+
+            string csvText = MM2ArchiveSystem.ReadFileText("aud/cardata/player/default_impacts.csv");
+            if (string.IsNullOrEmpty(csvText)) return;
+
+            var table = new Dictionary<int, List<ImpactSampleSpec>>(24);
+            string[] lines = csvText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            int currentId = -1;
+            int remainingSamples = 0;
+
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                if (line.Length == 0 || line.StartsWith("***") ||
+                    line.StartsWith("Banger name", StringComparison.OrdinalIgnoreCase) ||
+                    line.StartsWith("sample name", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string[] cols = line.Split(',');
+                if (remainingSamples == 0)
+                {
+                    if (cols.Length >= 3 &&
+                        !cols[0].Trim().Equals("ENDOFDATA", StringComparison.OrdinalIgnoreCase) &&
+                        int.TryParse(cols[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int numS) &&
+                        int.TryParse(cols[2].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id))
+                    {
+                        currentId = id;
+                        remainingSamples = Mathf.Max(0, numS);
+                        if (!table.ContainsKey(currentId))
+                        {
+                            table[currentId] = new List<ImpactSampleSpec>(remainingSamples);
+                        }
+                    }
+                    continue;
+                }
+
+                if (cols.Length >= 6 && currentId >= 0)
+                {
+                    string stem = cols[0].Trim();
+                    float minV = float.TryParse(cols[1].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float v1) ? v1 : 0.8f;
+                    float maxV = float.TryParse(cols[2].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float v2) ? v2 : 1.0f;
+                    float minF = float.TryParse(cols[3].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float f1) ? f1 : 0f;
+                    float maxF = float.TryParse(cols[4].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float f2) ? f2 : 999999f;
+                    float freq = float.TryParse(cols[5].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float fr) ? fr : 1.0f;
+
+                    if (!string.IsNullOrEmpty(stem))
+                    {
+                        table[currentId].Add(new ImpactSampleSpec
+                        {
+                            ClipStem = stem,
+                            MinVolume = Mathf.Clamp01(minV),
+                            MaxVolume = Mathf.Clamp01(maxV),
+                            MinForce = minF,
+                            MaxForce = maxF,
+                            Frequency = Mathf.Clamp(freq, 0.45f, 2.0f)
+                        });
+                    }
+                }
+                remainingSamples = Mathf.Max(0, remainingSamples - 1);
+            }
+
+            if (table.Count > 0)
+            {
+                _impactSamplesByAudioId = table;
+            }
+        }
+
+        private void PlayImpactSound(float severity01, float rawImpulse = 0f, int impactAudioId = -1)
         {
             if (Time.time - _lastImpactSoundTime < 0.09f) return;
             EnsureAudioSources();
             if (_impactAudioSource == null) return;
+
+            EnsureImpactAudioTableLoaded();
+
+            // Prefer material- and force-keyed samples from MM2's aud/cardata/player/default_impacts.csv
+            // when available (AudioId 0 = WALL, 1 = LIGHT, 2 = SIGN, ..., 23 = GLASS)
+            if (impactAudioId >= 0 &&
+                _impactSamplesByAudioId != null &&
+                _impactSamplesByAudioId.TryGetValue(impactAudioId, out List<ImpactSampleSpec> specs) &&
+                specs != null && specs.Count > 0)
+            {
+                float mappedForce = Mathf.Max(rawImpulse * 3.5f, severity01 * 28000f);
+                ImpactSampleSpec chosen = specs[specs.Count - 1];
+                bool matchedBand = false;
+                for (int i = 0; i < specs.Count; i++)
+                {
+                    if (mappedForce >= specs[i].MinForce && mappedForce <= specs[i].MaxForce)
+                    {
+                        chosen = specs[i];
+                        matchedBand = true;
+                        break;
+                    }
+                }
+                if (!matchedBand)
+                {
+                    chosen = specs[Mathf.Clamp(Mathf.FloorToInt(severity01 * specs.Count), 0, specs.Count - 1)];
+                }
+
+                AudioClip matClip = LoadCachedAudioClip(chosen.ClipStem);
+                if (matClip != null)
+                {
+                    _lastImpactSoundTime = Time.time;
+                    float csvVol = Mathf.Lerp(chosen.MinVolume, chosen.MaxVolume, severity01) * Mathf.Lerp(0.45f, 1.0f, severity01);
+                    _impactAudioSource.pitch = Mathf.Clamp(chosen.Frequency * UnityEngine.Random.Range(0.94f, 1.06f), 0.45f, 2.1f);
+                    _impactAudioSource.PlayOneShot(matClip, IsPlayerVehicle ? csvVol : csvVol * 0.65f);
+                    return;
+                }
+            }
 
             string[] pool;
             float vol;
