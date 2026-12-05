@@ -194,20 +194,43 @@ namespace MM2.Editor
 
             Shader urpLit = Shader.Find("Universal Render Pipeline/Lit");
             Shader urpUnlit = Shader.Find("Universal Render Pipeline/Unlit");
+            Shader urpParticlesUnlit = Shader.Find("Universal Render Pipeline/Particles/Unlit");
             bool createdAny = false;
 
             if (urpLit != null)
             {
                 createdAny |= EnsureMaterialAsset($"{folderPath}/Keep_URP_Lit_Opaque.mat", urpLit, null);
+                createdAny |= EnsureMaterialAsset($"{folderPath}/Keep_URP_Lit_Opaque_Emission.mat", urpLit, mat =>
+                {
+                    mat.EnableKeyword("_EMISSION");
+                    mat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
+                    if (mat.HasProperty("_EmissionColor")) mat.SetColor("_EmissionColor", Color.white);
+                });
                 createdAny |= EnsureMaterialAsset($"{folderPath}/Keep_URP_Lit_AlphaClip.mat", urpLit, mat =>
                 {
                     if (mat.HasProperty("_AlphaClip")) mat.SetFloat("_AlphaClip", 1f);
                     mat.EnableKeyword("_ALPHATEST_ON");
                 });
+                createdAny |= EnsureMaterialAsset($"{folderPath}/Keep_URP_Lit_AlphaClip_Emission.mat", urpLit, mat =>
+                {
+                    if (mat.HasProperty("_AlphaClip")) mat.SetFloat("_AlphaClip", 1f);
+                    mat.EnableKeyword("_ALPHATEST_ON");
+                    mat.EnableKeyword("_EMISSION");
+                    mat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
+                    if (mat.HasProperty("_EmissionColor")) mat.SetColor("_EmissionColor", Color.white);
+                });
                 createdAny |= EnsureMaterialAsset($"{folderPath}/Keep_URP_Lit_Transparent.mat", urpLit, mat =>
                 {
                     if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
                     mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                });
+                createdAny |= EnsureMaterialAsset($"{folderPath}/Keep_URP_Lit_Transparent_Emission.mat", urpLit, mat =>
+                {
+                    if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
+                    mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                    mat.EnableKeyword("_EMISSION");
+                    mat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
+                    if (mat.HasProperty("_EmissionColor")) mat.SetColor("_EmissionColor", Color.white);
                 });
             }
 
@@ -220,6 +243,15 @@ namespace MM2.Editor
                     mat.EnableKeyword("_ALPHATEST_ON");
                 });
                 createdAny |= EnsureMaterialAsset($"{folderPath}/Keep_URP_Unlit_Transparent.mat", urpUnlit, mat =>
+                {
+                    if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
+                    mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                });
+            }
+
+            if (urpParticlesUnlit != null)
+            {
+                createdAny |= EnsureMaterialAsset($"{folderPath}/Keep_URP_Particles_Unlit_Transparent.mat", urpParticlesUnlit, mat =>
                 {
                     if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
                     mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");

@@ -118,7 +118,11 @@ namespace MM2.Archive
 
             aresArchives.Sort(StringComparer.OrdinalIgnoreCase);
             daveArchives.Sort(StringComparer.OrdinalIgnoreCase);
-            modArchives.Sort(StringComparer.OrdinalIgnoreCase);
+            // Match retail MM2 mod precedence: filenames sorting first alphabetically (e.g. "!", "!!", "!!!!", "! ! ! !")
+            // take highest priority, so mount modArchives in reverse alphabetical order (last-wins).
+            modArchives.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(
+                Path.GetFileName(b),
+                Path.GetFileName(a)));
 
             var orderedArchives = new List<string>(aresArchives.Count + daveArchives.Count + modArchives.Count);
             orderedArchives.AddRange(aresArchives);

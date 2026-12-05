@@ -82,6 +82,9 @@ namespace MM2.Archive
         private static readonly Dictionary<string, Material> MaterialCache =
             new Dictionary<string, Material>(StringComparer.OrdinalIgnoreCase);
 
+        private static readonly Dictionary<string, Texture2D> AdditiveGlowTextureCache =
+            new Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
+
         private static readonly string[] StaticExtraVehicleBodyChunks =
         {
             "FNDR0_H", "FNDR1_H",
@@ -1694,23 +1697,39 @@ namespace MM2.Archive
 
                 if (isGlowSprite)
                 {
-                    // Soft additive alpha-faded blending (SrcAlpha One) for MM2 light flare sprites
-                    // (e.g. stc_enzo_glow00, fxltglow, fxltglowred) whose radial falloff is in the alpha channel.
+                    // Soft unlit additive blending (SrcAlpha One) for MM2 light flares & headlight cones
+                    // (e.g. fxltcone, fxltglow, fxltglowred, lt_glow). Using URP/Unlit avoids specular skybox
+                    // reflections and directional shading, and luminance-masking alpha prevents all-black
+                    // textures with A=255 (e.g. mod fxltcone.tex or black corners of lt_glow.tga) from
+                    // adding linear fog color as grey/white prisms.
+                    Shader urpUnlit = Shader.Find("Universal Render Pipeline/Unlit");
+                    if (urpUnlit != null)
+                    {
+                        mat.shader = urpUnlit;
+                    }
+
+                    Texture2D glowTex = GetOrCreateAdditiveGlowTexture(texName, texInfo.Texture);
+                    mat.mainTexture = glowTex;
+                    if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", glowTex);
+                    if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", Color.white);
+                    mat.color = Color.white;
+                    if (mat.HasProperty("_Cull")) mat.SetFloat("_Cull", 0f);
+
                     mat.SetFloat("_Surface", 1f);
                     mat.SetFloat("_Blend", 2f);
                     mat.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
                     mat.SetFloat("_DstBlend", (float)BlendMode.One);
+                    if (mat.HasProperty("_SrcBlendAlpha")) mat.SetFloat("_SrcBlendAlpha", (float)BlendMode.Zero);
+                    if (mat.HasProperty("_DstBlendAlpha")) mat.SetFloat("_DstBlendAlpha", (float)BlendMode.One);
                     mat.SetFloat("_ZWrite", 0f);
                     mat.SetFloat("_AlphaClip", 0f);
                     mat.DisableKeyword("_ALPHATEST_ON");
+                    mat.DisableKeyword("_ALPHAPREMULTIPLY_ON");
                     mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
                     mat.SetOverrideTag("RenderType", "Transparent");
                     mat.SetShaderPassEnabled("DepthOnly", false);
+                    mat.SetShaderPassEnabled("ShadowCaster", false);
                     mat.renderQueue = (int)RenderQueue.Transparent;
-
-                    mat.EnableKeyword("_EMISSION");
-                    if (mat.HasProperty("_EmissionMap")) mat.SetTexture("_EmissionMap", texInfo.Texture);
-                    if (mat.HasProperty("_EmissionColor")) mat.SetColor("_EmissionColor", Color.white * 1.15f);
                 }
                 else if (isGlassSurface && texInfo.HasAlpha)
                 {
@@ -1751,39 +1770,42 @@ namespace MM2.Archive
                     if (mat.HasProperty("_EmissionColor")) mat.SetColor("_EmissionColor", Color.white * 1.25f);
                 }
 
-                bool isMattePart = lowerTex.Contains("tire") || lowerTex.Contains("pneu") ||
-                                   lowerTex.Contains("bottom") || lowerTex.Contains("undercarriage") ||
-                                   lowerTex.Contains("interior") || lowerTex.Contains("driver") ||
-                                   lowerTex.Contains("_dmg") || lowerTex.Contains("shadow") || lowerTex.Contains("shdw");
-                bool isChromeOrRim = lowerTex.Contains("chrome") || lowerTex.Contains("rim") ||
-                                     lowerTex.Contains("jante") || lowerTex.Contains("wheel") || lowerTex.Contains("whl");
+                if (!isGlowSprite)
+                {
+                    bool isMattePart = lowerTex.Contains("tire") || lowerTex.Contains("pneu") ||
+                                       lowerTex.Contains("bottom") || lowerTex.Contains("undercarriage") ||
+                                       lowerTex.Contains("interior") || lowerTex.Contains("driver") ||
+                                       lowerTex.Contains("_dmg") || lowerTex.Contains("shadow") || lowerTex.Contains("shdw");
+                    bool isChromeOrRim = lowerTex.Contains("chrome") || lowerTex.Contains("rim") ||
+                                         lowerTex.Contains("jante") || lowerTex.Contains("wheel") || lowerTex.Contains("whl");
 
-                float smoothness;
-                float metallic;
-                if (isMattePart)
-                {
-                    smoothness = 0.12f;
-                    metallic = 0.0f;
-                }
-                else if (isGlassSurface)
-                {
-                    smoothness = 0.88f;
-                    metallic = 0.10f;
-                }
-                else if (isChromeOrRim)
-                {
-                    smoothness = 0.82f;
-                    metallic = 0.62f;
-                }
-                else
-                {
-                    // Glossy automotive clearcoat sheen that picks up the URP sky/horizon reflection cubemap
-                    smoothness = Mathf.Clamp(Mathf.Max(entry.Shininess * 0.92f, 0.58f), 0.55f, 0.84f);
-                    metallic = 0.22f;
-                }
+                    float smoothness;
+                    float metallic;
+                    if (isMattePart)
+                    {
+                        smoothness = 0.12f;
+                        metallic = 0.0f;
+                    }
+                    else if (isGlassSurface)
+                    {
+                        smoothness = 0.88f;
+                        metallic = 0.10f;
+                    }
+                    else if (isChromeOrRim)
+                    {
+                        smoothness = 0.82f;
+                        metallic = 0.62f;
+                    }
+                    else
+                    {
+                        // Glossy automotive clearcoat sheen that picks up the URP sky/horizon reflection cubemap
+                        smoothness = Mathf.Clamp(Mathf.Max(entry.Shininess * 0.92f, 0.58f), 0.55f, 0.84f);
+                        metallic = 0.22f;
+                    }
 
-                if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", smoothness);
-                if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", metallic);
+                    if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", smoothness);
+                    if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", metallic);
+                }
             }
             else
             {
@@ -1801,6 +1823,73 @@ namespace MM2.Archive
 
             MaterialCache[cacheKey] = mat;
             return mat;
+        }
+
+        /// <summary>
+        /// Ensures additive glow/light-cone sprites have alpha bounded by pixel luminance (max RGB).
+        /// Prevents pure-black pixels with opaque alpha=255 (e.g. mod fxltcone.tex or black borders of lt_glow.tga)
+        /// from mixing URP linear fog color into an additive SrcAlpha One blend and rendering as grey/white prisms.
+        /// </summary>
+        private static Texture2D GetOrCreateAdditiveGlowTexture(string texName, Texture2D src)
+        {
+            if (src == null) return null;
+            string key = string.IsNullOrEmpty(texName) ? src.name : texName;
+            if (!string.IsNullOrEmpty(key) &&
+                AdditiveGlowTextureCache.TryGetValue(key, out Texture2D cached) &&
+                cached != null)
+            {
+                return cached;
+            }
+
+            if (!src.isReadable)
+            {
+                return src;
+            }
+
+            Color32[] pixels = src.GetPixels32();
+            bool needsMask = false;
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                byte maxRgb = pixels[i].r;
+                if (pixels[i].g > maxRgb) maxRgb = pixels[i].g;
+                if (pixels[i].b > maxRgb) maxRgb = pixels[i].b;
+                if (pixels[i].a > maxRgb)
+                {
+                    needsMask = true;
+                    break;
+                }
+            }
+
+            Texture2D result = src;
+            if (needsMask)
+            {
+                for (int i = 0; i < pixels.Length; i++)
+                {
+                    byte maxRgb = pixels[i].r;
+                    if (pixels[i].g > maxRgb) maxRgb = pixels[i].g;
+                    if (pixels[i].b > maxRgb) maxRgb = pixels[i].b;
+                    if (pixels[i].a > maxRgb)
+                    {
+                        pixels[i].a = maxRgb;
+                    }
+                }
+
+                Texture2D masked = new Texture2D(src.width, src.height, TextureFormat.RGBA32, true)
+                {
+                    name = $"{src.name}_AdditiveGlow",
+                    wrapMode = TextureWrapMode.Clamp,
+                    filterMode = FilterMode.Bilinear
+                };
+                masked.SetPixels32(pixels);
+                masked.Apply(true, false);
+                result = masked;
+            }
+
+            if (!string.IsNullOrEmpty(key))
+            {
+                AdditiveGlowTextureCache[key] = result;
+            }
+            return result;
         }
 
         /// <summary>

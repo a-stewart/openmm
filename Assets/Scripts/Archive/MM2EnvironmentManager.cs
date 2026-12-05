@@ -1416,13 +1416,20 @@ namespace MM2.Archive
                 else if (usingNightTex)
                 {
                     mat.EnableKeyword("_EMISSION");
+                    mat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
                     if (appliedTex != null && mat.HasProperty("_EmissionMap"))
                     {
                         mat.SetTexture("_EmissionMap", appliedTex);
                     }
                     if (mat.HasProperty("_EmissionColor"))
                     {
-                        mat.SetColor("_EmissionColor", new Color(0.82f, 0.76f, 0.64f, 1f));
+                        // Animated night billboards (e.g. Piccadilly Circus neon signs) use clean bright
+                        // white emission so vivid neon reds/greens/blues glow authentically instead of
+                        // being dulled by the warm window tint.
+                        Color nightEmission = (entry.HasAnimatedSequence && entry.ActiveUsingNightFrames)
+                            ? new Color(1.35f, 1.35f, 1.35f, 1f)
+                            : new Color(0.82f, 0.76f, 0.64f, 1f);
+                        mat.SetColor("_EmissionColor", nightEmission);
                     }
                 }
                 else
@@ -1480,7 +1487,7 @@ namespace MM2.Archive
 
             var frames = new List<Texture2D>(32);
             string suffix = nightVariant ? "_ni" : string.Empty;
-            for (int idx = 1; idx <= 64; idx++)
+            for (int idx = 1; idx <= 128; idx++)
             {
                 string frameName = $"{stem}-{idx:D4}{suffix}";
                 if (!VariantTextureExists(frameName))
@@ -1535,8 +1542,8 @@ namespace MM2.Archive
                     entry.ActiveUsingNightFrames = wantsNightAnim;
                     if (frames == null || frames.Length < 2)
                     {
-                        entry.HasAnimatedSequence = false;
-                        animatedMaterials.RemoveAt(i);
+                        // Night-only sequences (e.g. Piccadilly Circus *_ni frames) have < 2 daytime frames;
+                        // keep them registered so switching to Night via '[' activates their animation.
                         continue;
                     }
                 }
