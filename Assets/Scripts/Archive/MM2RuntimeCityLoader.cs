@@ -3492,16 +3492,21 @@ namespace MM2.Archive
                 }
                 bool isFountainSprayTex = string.Equals(tName, "36_water", StringComparison.OrdinalIgnoreCase);
                 bool addSecCollider = addCollider && !isWaterTex && !isFountainSprayTex;
+                // MM1 riverfront bridge approaches (e.g. cull1152_a2.bms at Wrigley Building) store coplanar
+                // upward road quads (+Y) and downward underpass-ceiling triangles (-Y) using the RINTER texture;
+                // backface-culling RINTER prevents the shadowed underside face from Z-fighting through the road.
+                bool cullBmsBackfaces = string.Equals(tName, "rinter", StringComparison.OrdinalIgnoreCase);
+                string bucketKey = cullBmsBackfaces ? (tName + BackfaceCulledBucketSuffix) : tName;
 
                 int vCount = sec.Positions.Count;
                 if (vCount == 0 || sec.Triangles.Count < 3) continue;
 
                 if (!canSplitToOverlap || isWaterTex)
                 {
-                    if (!chunk.VisualByTexture.TryGetValue(tName, out RuntimeSubmeshBucket bucket))
+                    if (!chunk.VisualByTexture.TryGetValue(bucketKey, out RuntimeSubmeshBucket bucket))
                     {
                         bucket = new RuntimeSubmeshBucket();
-                        chunk.VisualByTexture[tName] = bucket;
+                        chunk.VisualByTexture[bucketKey] = bucket;
                     }
 
                     int baseV = bucket.Positions.Count;
@@ -3605,10 +3610,10 @@ namespace MM2.Archive
                     bool toOverlap = shouldRouteTriangleToOverlap(u0, u1, u2);
                     RuntimeDistrictChunk dstChunk = toOverlap ? overlapChunk : chunk;
 
-                    if (!dstChunk.VisualByTexture.TryGetValue(tName, out RuntimeSubmeshBucket dstBucket))
+                    if (!dstChunk.VisualByTexture.TryGetValue(bucketKey, out RuntimeSubmeshBucket dstBucket))
                     {
                         dstBucket = new RuntimeSubmeshBucket();
-                        dstChunk.VisualByTexture[tName] = dstBucket;
+                        dstChunk.VisualByTexture[bucketKey] = dstBucket;
                     }
 
                     int bV = dstBucket.Positions.Count;
