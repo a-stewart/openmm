@@ -2563,17 +2563,19 @@ namespace MM2.Archive
                 }
             }
 
-            RuntimeDistrictChunk[] roomChunks = null;
+            const int ClusterGridN = 6;
+            const int ClusterCount = ClusterGridN * ClusterGridN;
+            RuntimeDistrictChunk[] clusterChunks = null;
             MM2RoomVisibilityManager.RoomBuildData[] roomBuildData = null;
             RuntimeDistrictChunk landmarksChunk = null;
             if (useRoomVisibility)
             {
-                roomChunks = new RuntimeDistrictChunk[nRooms];
+                clusterChunks = new RuntimeDistrictChunk[ClusterCount];
                 roomBuildData = new MM2RoomVisibilityManager.RoomBuildData[nRooms];
                 landmarksChunk = new RuntimeDistrictChunk();
-                for (int r = 0; r < nRooms; r++)
+                for (int c = 0; c < ClusterCount; c++)
                 {
-                    roomChunks[r] = new RuntimeDistrictChunk();
+                    clusterChunks[c] = new RuntimeDistrictChunk();
                 }
             }
 
@@ -2605,6 +2607,13 @@ namespace MM2.Archive
                 int gx = Mathf.Clamp((int)((ux - minX) / Math.Max(1f, maxX - minX) * GridN), 0, GridN - 1);
                 int gz = Mathf.Clamp((int)((uz - minZ) / Math.Max(1f, maxZ - minZ) * GridN), 0, GridN - 1);
                 return chunks[gx, gz];
+            }
+
+            int GetClusterIndex(float ux, float uz)
+            {
+                int cx = Mathf.Clamp((int)((ux - minX) / Math.Max(1f, maxX - minX) * ClusterGridN), 0, ClusterGridN - 1);
+                int cz = Mathf.Clamp((int)((uz - minZ) / Math.Max(1f, maxZ - minZ) * ClusterGridN), 0, ClusterGridN - 1);
+                return cz * ClusterGridN + cx;
             }
 
             var roomRoadElements = new List<PsdlElement>[Math.Max(0, nRooms)];
@@ -2661,6 +2670,7 @@ namespace MM2.Archive
                 float roomCy = perim.Count > 0 ? sumY / perim.Count : 0f;
                 float roomCz = perim.Count > 0 ? sumZ / perim.Count : 0f;
 
+                int roomClusterIdx = useRoomVisibility ? GetClusterIndex(roomCx, roomCz) : -1;
                 if (useRoomVisibility)
                 {
                     Vector2[] perimXZ = new Vector2[perim.Count];
@@ -2678,11 +2688,12 @@ namespace MM2.Archive
                         MaxZ = perim.Count > 0 ? rMaxZ : roomCz,
                         MinY = perim.Count > 0 ? rMinY : roomCy,
                         MaxY = perim.Count > 0 ? rMaxY : roomCy,
-                        Center = new Vector3(roomCx, roomCy, roomCz)
+                        Center = new Vector3(roomCx, roomCy, roomCz),
+                        ClusterIndex = roomClusterIdx
                     };
                 }
 
-                RuntimeDistrictChunk roomChunk = useRoomVisibility ? roomChunks[rIdx] : GetChunk(roomCx, roomCz);
+                RuntimeDistrictChunk roomChunk = useRoomVisibility ? clusterChunks[roomClusterIdx] : GetChunk(roomCx, roomCz);
 
                 int attrEnd = Math.Min(psdlBytes.Length, off + (int)attrWords * 2);
                 int curTexId = 0;
@@ -2961,7 +2972,7 @@ namespace MM2.Archive
             GameObject bangersRoot = new GameObject($"{spec.MapName}_Bangers");
             bangersRoot.transform.SetParent(cityRoot.transform, false);
 
-            // Route .inst entries into their authored PSDL room (or always-visible landmarks chunk for giant skyline icons)
+            // Route .inst entries into their room's batched spatial cluster (or always-visible landmarks chunk for giant skyline icons)
             Func<int, string, MM2RuntimePkgLoader.ParsedPkg, float, float, RuntimeDistrictChunk> getInstChunk = null;
             if (useRoomVisibility)
             {
@@ -2973,7 +2984,11 @@ namespace MM2.Archive
                     }
                     if (roomId >= 1 && roomId <= nRooms)
                     {
-                        return roomChunks[roomId - 1];
+                        int cIdx = roomBuildData[roomId - 1].ClusterIndex;
+                        if (cIdx >= 0 && cIdx < ClusterCount)
+                        {
+                            return clusterChunks[cIdx];
+                        }
                     }
                     return landmarksChunk;
                 };
@@ -3001,29 +3016,38 @@ namespace MM2.Archive
 
             if (useRoomVisibility)
             {
-                // 1. Instantiate one lightweight visual MeshRenderer per PSDL room (keeps submeshes well under 128
-                //    and enables instant zero-GC CPVS occlusion toggling), while merging colliders into always-on 4x4 districts.
-                GameObject roomsRoot = new GameObject($"{spec.MapName}_Rooms");
-                roomsRoot.transform.SetParent(cityRoot.transform, false);
+                // 1. Instantiate material-batched visual MeshRenderers per 6x6 spatial room cluster (36 max instead of
+                //    1,300+ tiny per-room renderers) so CPVS culling stays tight without exploding draw calls,
+                //    while merging colliders into always-on 4x4 districts.
+                GameObject clustersRoot = new GameObject($"{spec.MapName}_RoomClusters");
+                clustersRoot.transform.SetParent(cityRoot.transform, false);
+                MeshRenderer[] clusterRenderers = new MeshRenderer[ClusterCount];
+                float spanX = Math.Max(1f, maxX - minX);
+                float spanZ = Math.Max(1f, maxZ - minZ);
 
-                for (int rIdx = 0; rIdx < nRooms; rIdx++)
+                for (int cIdx = 0; cIdx < ClusterCount; cIdx++)
                 {
-                    RuntimeDistrictChunk rch = roomChunks[rIdx];
-                    if (rch.VisualByTexture.Count > 0)
+                    RuntimeDistrictChunk cch = clusterChunks[cIdx];
+                    int cx = cIdx % ClusterGridN;
+                    int cz = cIdx / ClusterGridN;
+
+                    if (cch.VisualByTexture.Count > 0)
                     {
-                        GameObject roomGo = new GameObject($"{spec.MapName}_Room_{rIdx + 1}");
-                        roomGo.transform.SetParent(roomsRoot.transform, false);
-                        roomBuildData[rIdx].RoomRenderer = AttachVisualMeshToGameObject(roomGo, rch, GetCityMaterial);
+                        GameObject clusterGo = new GameObject($"{spec.MapName}_Cluster_{cx}_{cz}");
+                        clusterGo.transform.SetParent(clustersRoot.transform, false);
+                        clusterRenderers[cIdx] = AttachVisualMeshToGameObject(clusterGo, cch, GetCityMaterial);
                     }
 
-                    if (rch.ColPositions.Count > 0 && rch.ColTriangles.Count > 0)
+                    if (cch.ColPositions.Count > 0 && cch.ColTriangles.Count > 0)
                     {
-                        RuntimeDistrictChunk colDst = GetChunk(roomBuildData[rIdx].Center.x, roomBuildData[rIdx].Center.z);
+                        float centerX = minX + ((cx + 0.5f) / ClusterGridN) * spanX;
+                        float centerZ = minZ + ((cz + 0.5f) / ClusterGridN) * spanZ;
+                        RuntimeDistrictChunk colDst = GetChunk(centerX, centerZ);
                         int baseV = colDst.ColPositions.Count;
-                        colDst.ColPositions.AddRange(rch.ColPositions);
-                        for (int t = 0; t < rch.ColTriangles.Count; t++)
+                        colDst.ColPositions.AddRange(cch.ColPositions);
+                        for (int t = 0; t < cch.ColTriangles.Count; t++)
                         {
-                            colDst.ColTriangles.Add(baseV + rch.ColTriangles[t]);
+                            colDst.ColTriangles.Add(baseV + cch.ColTriangles[t]);
                         }
                     }
                 }
@@ -3073,7 +3097,7 @@ namespace MM2.Archive
 
                 // 4. Attach and initialize recursive CPVS room visibility manager + register dormant prop renderers
                 MM2RoomVisibilityManager visMgr = cityRoot.AddComponent<MM2RoomVisibilityManager>();
-                if (visMgr.Initialize(spec.MapName, roomBuildData, cpvsBytes))
+                if (visMgr.Initialize(spec.MapName, roomBuildData, cpvsBytes, clusterRenderers))
                 {
                     visMgr.RegisterPropRenderers(bangersRoot.transform);
                 }

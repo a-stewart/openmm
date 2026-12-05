@@ -31,6 +31,7 @@ namespace MM2.Archive
             public float MinY;
             public float MaxY;
             public Vector3 Center;
+            public int ClusterIndex;
             public MeshRenderer RoomRenderer;
         }
 
@@ -50,6 +51,7 @@ namespace MM2.Archive
             public float MinY;
             public float MaxY;
             public Vector3 Center;
+            public int ClusterIndex;
             public MeshRenderer RoomRenderer;
             public List<PropRendererBinding> PropRenderers;
             public bool CurrentlyVisible = true;
@@ -62,6 +64,10 @@ namespace MM2.Archive
         private string cityMapName = string.Empty;
         private RoomRuntimeEntry[] rooms;
         private int roomCount;
+        private MeshRenderer[] clusterRenderers;
+        private bool[] clusterCurrentlyVisible;
+        private bool[] clusterDesiredVisible;
+        private int activeClusterRendererCount;
         private int wordsPerRoom;
         private ulong[] pvsFlatBits; // [roomCount * wordsPerRoom]
         private ulong[] activeBits;
@@ -117,10 +123,10 @@ namespace MM2.Archive
         }
 
         /// <summary>
-        /// Initializes the visibility manager from parsed PSDL room footprints and raw `.cpvs` bytes.
-        /// Returns false if the `.cpvs` payload is invalid or incompatible with the room count.
+        /// Initializes the visibility manager from parsed PSDL room footprints, batched spatial cluster renderers,
+        /// and raw `.cpvs` bytes. Returns false if the `.cpvs` payload is invalid or incompatible with the room count.
         /// </summary>
-        public bool Initialize(string mapName, RoomBuildData[] roomData, byte[] cpvsBytes)
+        public bool Initialize(string mapName, RoomBuildData[] roomData, byte[] cpvsBytes, MeshRenderer[] visualClusterRenderers = null)
         {
             cityMapName = mapName ?? string.Empty;
             if (roomData == null || roomData.Length == 0 || cpvsBytes == null || cpvsBytes.Length < 12)
@@ -152,6 +158,24 @@ namespace MM2.Archive
             frontierBits = new ulong[wordsPerRoom];
             rooms = new RoomRuntimeEntry[roomCount];
 
+            clusterRenderers = visualClusterRenderers;
+            activeClusterRendererCount = 0;
+            if (clusterRenderers != null && clusterRenderers.Length > 0)
+            {
+                clusterCurrentlyVisible = new bool[clusterRenderers.Length];
+                clusterDesiredVisible = new bool[clusterRenderers.Length];
+                for (int c = 0; c < clusterRenderers.Length; c++)
+                {
+                    clusterCurrentlyVisible[c] = true;
+                    if (clusterRenderers[c] != null) activeClusterRendererCount++;
+                }
+            }
+            else
+            {
+                clusterCurrentlyVisible = null;
+                clusterDesiredVisible = null;
+            }
+
             gridMinX = float.MaxValue;
             gridMaxX = float.MinValue;
             gridMinZ = float.MaxValue;
@@ -170,6 +194,7 @@ namespace MM2.Archive
                     MinY = src.MinY,
                     MaxY = src.MaxY,
                     Center = src.Center,
+                    ClusterIndex = src.ClusterIndex,
                     RoomRenderer = src.RoomRenderer,
                     PropRenderers = null,
                     CurrentlyVisible = true
@@ -329,7 +354,7 @@ namespace MM2.Archive
                 }
             }
 
-            Debug.Log($"[MM2RoomVisibilityManager] Initialized '{cityMapName}': {roomCount} PSDL rooms, {registeredCount} prop renderers (mode={MM2GameSession.RoomVisibilityMode}).");
+            Debug.Log($"[MM2RoomVisibilityManager] Initialized '{cityMapName}': {roomCount} PSDL rooms in {activeClusterRendererCount} batched clusters, {registeredCount} prop renderers (mode={MM2GameSession.RoomVisibilityMode}).");
             return registeredCount;
         }
 
@@ -570,14 +595,28 @@ namespace MM2.Archive
                 }
             }
 
-            // 3. Apply delta visibility updates to room & dormant prop renderers
+            // 3. Apply delta visibility updates to batched room clusters & per-room dormant prop renderers
+            int clusterCount = clusterDesiredVisible != null ? clusterDesiredVisible.Length : 0;
+            if (clusterCount > 0)
+            {
+                Array.Clear(clusterDesiredVisible, 0, clusterCount);
+            }
+
             int visCount = 0;
             for (int r = 0; r < roomCount; r++)
             {
                 bool shouldBeVisible = ((activeBits[r >> 6] >> (r & 63)) & 1UL) != 0UL;
-                if (shouldBeVisible) visCount++;
-
                 RoomRuntimeEntry entry = rooms[r];
+                if (shouldBeVisible)
+                {
+                    visCount++;
+                    int cIdx = entry.ClusterIndex;
+                    if ((uint)cIdx < (uint)clusterCount)
+                    {
+                        clusterDesiredVisible[cIdx] = true;
+                    }
+                }
+
                 if (entry.CurrentlyVisible == shouldBeVisible) continue;
 
                 entry.CurrentlyVisible = shouldBeVisible;
@@ -603,11 +642,38 @@ namespace MM2.Archive
                 }
             }
 
+            if (clusterCount > 0 && clusterRenderers != null && clusterCurrentlyVisible != null)
+            {
+                for (int c = 0; c < clusterCount; c++)
+                {
+                    bool vis = clusterDesiredVisible[c];
+                    if (clusterCurrentlyVisible[c] == vis) continue;
+                    clusterCurrentlyVisible[c] = vis;
+                    if (clusterRenderers[c] != null)
+                    {
+                        clusterRenderers[c].enabled = vis;
+                    }
+                }
+            }
+
             VisibleRoomCount = visCount;
         }
 
         private void SetAllRoomsVisible()
         {
+            if (clusterRenderers != null && clusterCurrentlyVisible != null)
+            {
+                for (int c = 0; c < clusterRenderers.Length; c++)
+                {
+                    if (clusterCurrentlyVisible[c]) continue;
+                    clusterCurrentlyVisible[c] = true;
+                    if (clusterRenderers[c] != null)
+                    {
+                        clusterRenderers[c].enabled = true;
+                    }
+                }
+            }
+
             for (int r = 0; r < roomCount; r++)
             {
                 RoomRuntimeEntry entry = rooms[r];

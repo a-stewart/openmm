@@ -2409,7 +2409,8 @@ namespace MM2.UI
     /// </summary>
     public class MM2MenuController : MonoBehaviour
     {
-        public static bool IsMenuOpen => FindFirstObjectByType<MM2MenuController>() != null;
+        private static MM2MenuController activeMenuInstance;
+        public static bool IsMenuOpen => activeMenuInstance != null && activeMenuInstance.isActiveAndEnabled;
         public static bool EnableMultiplayerButton = false;
 
         public enum MenuScreen
@@ -2846,6 +2847,7 @@ namespace MM2.UI
 
         private void Awake()
         {
+            activeMenuInstance = this;
             MM2GameSession.EnsureSettingsLoaded();
             MM2PlayerManager.EnsureInitialized();
             SyncSelectionsFromSession();
@@ -3597,8 +3599,25 @@ namespace MM2.UI
             }
         }
 
+        private void OnEnable()
+        {
+            activeMenuInstance = this;
+        }
+
+        private void OnDisable()
+        {
+            if (activeMenuInstance == this)
+            {
+                activeMenuInstance = null;
+            }
+        }
+
         private void OnDestroy()
         {
+            if (activeMenuInstance == this)
+            {
+                activeMenuInstance = null;
+            }
             RestoreDisabledSceneCameras();
             if (menuDisplayCamera != null)
             {

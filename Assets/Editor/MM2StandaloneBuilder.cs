@@ -70,6 +70,7 @@ namespace MM2.Editor
         public static bool BuildStandalone(BuildTarget target, bool runAfterBuild)
         {
             EnsureBuildScenesConfigured();
+            EnsureLinuxVulkanDefaultGraphicsApi();
             EnsureRuntimeShaderVariantsPreserved();
 
             string projectRoot = Directory.GetParent(Application.dataPath)!.FullName;
@@ -115,7 +116,32 @@ namespace MM2.Editor
         public void OnPreprocessBuild(BuildReport report)
         {
             EnsureBuildScenesConfigured();
+            EnsureLinuxVulkanDefaultGraphicsApi();
             EnsureRuntimeShaderVariantsPreserved();
+        }
+
+        /// <summary>
+        /// Ensures Linux standalone builds default to native Vulkan (with OpenGLCore fallback)
+        /// so Unity uses multithreaded native graphics jobs instead of OpenGL-over-Zink translation.
+        /// </summary>
+        private static void EnsureLinuxVulkanDefaultGraphicsApi()
+        {
+            var desired = new[]
+            {
+                UnityEngine.Rendering.GraphicsDeviceType.Vulkan,
+                UnityEngine.Rendering.GraphicsDeviceType.OpenGLCore
+            };
+            bool isDefault = PlayerSettings.GetUseDefaultGraphicsAPIs(BuildTarget.StandaloneLinux64);
+            var current = PlayerSettings.GetGraphicsAPIs(BuildTarget.StandaloneLinux64);
+            bool matches = !isDefault && current != null && current.Length == desired.Length &&
+                           current[0] == desired[0] && current[1] == desired[1];
+            if (!matches)
+            {
+                PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.StandaloneLinux64, false);
+                PlayerSettings.SetGraphicsAPIs(BuildTarget.StandaloneLinux64, desired);
+                AssetDatabase.SaveAssets();
+                Debug.Log("[MM2StandaloneBuilder] Configured StandaloneLinux64 Graphics APIs: Vulkan, OpenGLCore.");
+            }
         }
 
         public void OnPostprocessBuild(BuildReport report)
