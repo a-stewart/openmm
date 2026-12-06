@@ -220,6 +220,7 @@ namespace MM2.UI
         public bool ShowFpsCounter = false;
         public bool EnableDebugMode = false;
         public bool EnableVehicleReflections = false;
+        public int VehicleReflectionMode = -1; // -1 = migrate legacy bool; 0 = Off, 1 = Static Sky, 2 = Real-Time
         public bool EnableSsao = false; // Disabled by default for 4K GPU performance (see PC_Renderer.asset & AGENTS.md)
         public int ShadowQuality = 2; // 0 = Off, 1 = Low (1024/1c), 2 = Medium (2048/2c, Default), 3 = High (2048/4c), 4 = Ultra (4096/4c)
         public int FsrMode = 0; // 0 = Off (Native 100%), 1 = Ultra Quality (77%), 2 = Quality (67%), 3 = Balanced (59%), 4 = Performance (50%)
@@ -272,7 +273,12 @@ namespace MM2.UI
         public static bool EnableLiveMenuBackground = false;
         public static bool ShowFpsCounter = false;
         public static bool EnableDebugMode = false;
-        public static bool EnableVehicleReflections = false;
+        public static int VehicleReflectionMode = 0; // 0 = Off, 1 = Static Sky, 2 = Real-Time
+        public static bool EnableVehicleReflections
+        {
+            get => VehicleReflectionMode > 0;
+            set => VehicleReflectionMode = value ? (VehicleReflectionMode > 0 ? VehicleReflectionMode : 1) : 0;
+        }
         public static bool EnableSsao = false; // Disabled by default for 4K GPU performance
         public static int ShadowQuality = 2; // 0 = Off, 1 = Low (1024/1c), 2 = Medium (2048/2c, Default), 3 = High (2048/4c), 4 = Ultra (4096/4c)
         public static int FsrMode = 0; // 0 = Off (Native 100%), 1 = Ultra Quality (77%), 2 = Quality (67%), 3 = Balanced (59%), 4 = Performance (50%)
@@ -385,7 +391,9 @@ namespace MM2.UI
                         EnableLiveMenuBackground = data.EnableLiveMenuBackground;
                         ShowFpsCounter = data.ShowFpsCounter;
                         EnableDebugMode = data.EnableDebugMode;
-                        EnableVehicleReflections = data.EnableVehicleReflections;
+                        VehicleReflectionMode = data.VehicleReflectionMode >= 0
+                            ? Mathf.Clamp(data.VehicleReflectionMode, 0, 2)
+                            : (data.EnableVehicleReflections ? 1 : 0);
                         EnableSsao = data.EnableSsao;
                         ShadowQuality = Mathf.Clamp(data.ShadowQuality, 0, 4);
                         FsrMode = Mathf.Clamp(data.FsrMode, 0, 4);
@@ -460,7 +468,8 @@ namespace MM2.UI
                     EnableLiveMenuBackground = EnableLiveMenuBackground,
                     ShowFpsCounter = ShowFpsCounter,
                     EnableDebugMode = EnableDebugMode,
-                    EnableVehicleReflections = EnableVehicleReflections,
+                    EnableVehicleReflections = VehicleReflectionMode > 0,
+                    VehicleReflectionMode = Mathf.Clamp(VehicleReflectionMode, 0, 2),
                     EnableSsao = EnableSsao,
                     ShadowQuality = Mathf.Clamp(ShadowQuality, 0, 4),
                     FsrMode = Mathf.Clamp(FsrMode, 0, 4),
@@ -2550,6 +2559,7 @@ namespace MM2.UI
         private Text txtFsrModeValue;
         private Text txtAnisotropicValue;
         private Text txtAntiAliasingValue;
+        private Text txtVehicleReflectionsValue;
         private GameObject videoTabDisplayRoot;
         private GameObject videoTabGraphicsRoot;
         private Image imgVideoTabDisplayBg;
@@ -2569,7 +2579,6 @@ namespace MM2.UI
         private Text txtLiveUiCheckMark;
         private Image imgFpsCheckboxBox;
         private Image imgDebugCheckboxBox;
-        private Image imgVehicleReflectionsCheckboxBox;
         private Image imgSsaoCheckboxBox;
         private Text txtOptionsBottomHelp;
         private Text txtVideoOptionsBottomHelp;
@@ -2604,6 +2613,8 @@ namespace MM2.UI
         private int idxAnisotropic = 1;
         private static readonly string[] antiAliasingLabels = { "Off", "FXAA (Fast)", "SMAA (Crisp Edges)", "TAA (Temporal)" };
         private int idxAntiAliasing = 0;
+        private static readonly string[] vehicleReflectionLabels = { "Off", "Static Sky", "Real-Time (Probe)" };
+        private int idxVehicleReflections = 0;
         private static readonly string[] physicsEngineLabels = { "Open Madness Arcade", "Authentic MM2 (AGE)" };
         private int idxPhysicsEngine = 0;
         private static readonly int[] trafficSpawnDistancePresets = { 32, 40, 48, 64, 80, 96, 120, 144, 168, 192 };
@@ -6645,47 +6656,9 @@ namespace MM2.UI
                 fontUIExtraBold
             );
 
-            // 1a. Glossy Vehicle Reflections
-            GameObject reflChkRow = CreateUIObject("Row_ToggleVehicleReflections", leftTogglesBox.transform);
-            SetTopLeftRect(reflChkRow.GetComponent<RectTransform>(), 24f, 66f, 640f, 58f);
-            Image reflRowHit = reflChkRow.AddComponent<Image>();
-            reflRowHit.color = new Color(0f, 0f, 0f, 0f);
-
-            imgVehicleReflectionsCheckboxBox = CreateSpriteImage(
-                "Box_VehicleReflectionsCheckbox",
-                reflChkRow.transform,
-                MM2GameSession.EnableVehicleReflections ? spCheckboxCheckedGreen : spCheckboxUnchecked,
-                0f,
-                5f,
-                48f,
-                48f
-            );
-            imgVehicleReflectionsCheckboxBox.raycastTarget = false;
-
-            CreateShadowLabel(
-                "Lbl_VehicleReflectionsCheckbox",
-                reflChkRow.transform,
-                "VEHICLE REFLECTIONS",
-                66f,
-                3f,
-                564f,
-                52f,
-                30,
-                TextAnchor.MiddleLeft,
-                Color.white
-            );
-
-            Button reflChkBtn = reflChkRow.AddComponent<Button>();
-            reflChkBtn.targetGraphic = reflRowHit;
-            reflChkBtn.onClick.AddListener(() =>
-            {
-                CloseActiveDropdown();
-                ToggleVehicleReflections();
-            });
-
-            // 1b. Screen-Space Ambient Occlusion (SSAO) — opt-in, defaults to OFF for high 4K FPS
+            // 1a. Screen-Space Ambient Occlusion (SSAO) — opt-in, defaults to OFF for high 4K FPS
             GameObject ssaoChkRow = CreateUIObject("Row_ToggleSsao", leftTogglesBox.transform);
-            SetTopLeftRect(ssaoChkRow.GetComponent<RectTransform>(), 24f, 132f, 640f, 58f);
+            SetTopLeftRect(ssaoChkRow.GetComponent<RectTransform>(), 24f, 62f, 640f, 52f);
             Image ssaoRowHit = ssaoChkRow.AddComponent<Image>();
             ssaoRowHit.color = new Color(0f, 0f, 0f, 0f);
 
@@ -6694,9 +6667,9 @@ namespace MM2.UI
                 ssaoChkRow.transform,
                 MM2GameSession.EnableSsao ? spCheckboxCheckedGreen : spCheckboxUnchecked,
                 0f,
-                5f,
-                48f,
-                48f
+                4f,
+                44f,
+                44f
             );
             imgSsaoCheckboxBox.raycastTarget = false;
 
@@ -6704,11 +6677,11 @@ namespace MM2.UI
                 "Lbl_SsaoCheckbox",
                 ssaoChkRow.transform,
                 "AMBIENT OCCLUSION (SSAO)",
-                66f,
-                3f,
-                564f,
-                52f,
-                30,
+                62f,
+                2f,
+                568f,
+                48f,
+                28,
                 TextAnchor.MiddleLeft,
                 Color.white
             );
@@ -6721,9 +6694,9 @@ namespace MM2.UI
                 ToggleSsao();
             });
 
-            // 1c. Live 3D UI Background
+            // 1b. Live 3D UI Background
             GameObject chkRow = CreateUIObject("Row_ToggleLiveUI", leftTogglesBox.transform);
-            SetTopLeftRect(chkRow.GetComponent<RectTransform>(), 24f, 198f, 640f, 58f);
+            SetTopLeftRect(chkRow.GetComponent<RectTransform>(), 24f, 118f, 640f, 52f);
             Image rowHit = chkRow.AddComponent<Image>();
             rowHit.color = new Color(0f, 0f, 0f, 0f);
 
@@ -6732,9 +6705,9 @@ namespace MM2.UI
                 chkRow.transform,
                 MM2GameSession.EnableLiveMenuBackground ? spCheckboxCheckedGreen : spCheckboxUnchecked,
                 0f,
-                5f,
-                48f,
-                48f
+                4f,
+                44f,
+                44f
             );
             imgLiveUiCheckboxBox.raycastTarget = false;
             imgLiveUiCheckTick = null;
@@ -6744,11 +6717,11 @@ namespace MM2.UI
                 "Lbl_LiveUiCheckbox",
                 chkRow.transform,
                 "LIVE 3D UI BACKGROUND",
-                66f,
-                3f,
-                564f,
-                52f,
-                30,
+                62f,
+                2f,
+                568f,
+                48f,
+                28,
                 TextAnchor.MiddleLeft,
                 Color.white
             );
@@ -6761,9 +6734,9 @@ namespace MM2.UI
                 ToggleLiveUiBackground();
             });
 
-            // 1d. Show FPS Counter
+            // 1c. Show FPS Counter
             GameObject fpsChkRow = CreateUIObject("Row_ToggleFpsCounter", leftTogglesBox.transform);
-            SetTopLeftRect(fpsChkRow.GetComponent<RectTransform>(), 24f, 264f, 640f, 58f);
+            SetTopLeftRect(fpsChkRow.GetComponent<RectTransform>(), 24f, 174f, 640f, 52f);
             Image fpsRowHit = fpsChkRow.AddComponent<Image>();
             fpsRowHit.color = new Color(0f, 0f, 0f, 0f);
 
@@ -6772,9 +6745,9 @@ namespace MM2.UI
                 fpsChkRow.transform,
                 MM2GameSession.ShowFpsCounter ? spCheckboxCheckedGreen : spCheckboxUnchecked,
                 0f,
-                5f,
-                48f,
-                48f
+                4f,
+                44f,
+                44f
             );
             imgFpsCheckboxBox.raycastTarget = false;
 
@@ -6782,11 +6755,11 @@ namespace MM2.UI
                 "Lbl_FpsCheckbox",
                 fpsChkRow.transform,
                 "SHOW FPS COUNTER",
-                66f,
-                3f,
-                564f,
-                52f,
-                30,
+                62f,
+                2f,
+                568f,
+                48f,
+                28,
                 TextAnchor.MiddleLeft,
                 Color.white
             );
@@ -6825,7 +6798,7 @@ namespace MM2.UI
                     "• Upscaling (FSR): Enables AMD FidelityFX Super Resolution 1.0 to render 3D at a lower internal scale and upscale cleanly with edge-adaptive sharpening while keeping menus and HUD at native resolution.\n\n" +
                     "• Anisotropic Filtering: Keeps road markings, cobblestones, and building walls sharp at steep grazing angles ahead of your vehicle (Off for zero filtering cost, up to 16x).\n\n" +
                     "• Anti-Aliasing: Smooths jagged edges and shimmering on thin poles, bridge cables, and distant windows (Off, FXAA, SMAA, or TAA).\n\n" +
-                    "• Vehicle Reflections: Enables sky-horizon reflection cubemaps and clearcoat paint shine.\n\n" +
+                    "• Vehicle Reflections: Off (zero cost), Static Sky (clearcoat shine with sky-horizon cubemap), or Real-Time (time-sliced live reflection probe on your car reflecting real buildings, sky, and lights).\n\n" +
                     "• Ambient Occlusion (SSAO): Adds soft contact shading in corners and crevices (off by default for maximum 4K frame rate).\n\n" +
                     "• Live 3D UI Background: Renders a live 3D city flyover behind the menu screens.\n\n" +
                     "• Show FPS Counter: Displays a real-time frame rate counter in the top-right corner during gameplay.";
@@ -7051,6 +7024,24 @@ namespace MM2.UI
                 getCurrentIndex: () => idxAntiAliasing,
                 onSelectIndex: SetAntiAliasingModeIndex,
                 getOptionsDynamic: () => antiAliasingLabels
+            );
+
+            idxVehicleReflections = Mathf.Clamp(MM2GameSession.VehicleReflectionMode, 0, vehicleReflectionLabels.Length - 1);
+            CreateShadowLabel("Lbl_VehicleReflections", videoTabGraphicsRoot.transform, "REFLECTIONS", 860f, 376f, 330f, 60f, 34, TextAnchor.MiddleRight, Color.white);
+            txtVehicleReflectionsValue = CreateSelectorBoxWithSteppers(
+                videoTabGraphicsRoot.transform,
+                "Selector_VehicleReflections",
+                1215f,
+                376f,
+                580f,
+                60f,
+                vehicleReflectionLabels[idxVehicleReflections],
+                onUp: () => CycleVehicleReflections(-1),
+                onDown: () => CycleVehicleReflections(1),
+                options: vehicleReflectionLabels,
+                getCurrentIndex: () => idxVehicleReflections,
+                onSelectIndex: SetVehicleReflectionsIndex,
+                getOptionsDynamic: () => vehicleReflectionLabels
             );
 
             SelectVideoOptionsTab(0);
@@ -8409,9 +8400,15 @@ namespace MM2.UI
                 : "Debug mode disabled (saved to settings.json).");
         }
 
-        private void ToggleVehicleReflections()
+        private void CycleVehicleReflections(int dir)
         {
-            MM2GameSession.EnableVehicleReflections = !MM2GameSession.EnableVehicleReflections;
+            SetVehicleReflectionsIndex((idxVehicleReflections + dir + vehicleReflectionLabels.Length) % vehicleReflectionLabels.Length);
+        }
+
+        private void SetVehicleReflectionsIndex(int idx)
+        {
+            idxVehicleReflections = Mathf.Clamp(idx, 0, vehicleReflectionLabels.Length - 1);
+            MM2GameSession.VehicleReflectionMode = idxVehicleReflections;
             MM2GameSession.SaveSettings();
             if (MM2EnvironmentManager.Instance != null)
             {
@@ -8419,9 +8416,7 @@ namespace MM2.UI
             }
             RebuildTurntableCarModel();
             RefreshOptionsUI();
-            SetVideoOptionsStatus(MM2GameSession.EnableVehicleReflections
-                ? "Glossy vehicle reflections enabled (saved to settings.json)."
-                : "Glossy vehicle reflections disabled (saved to settings.json).");
+            SetVideoOptionsStatus($"Vehicle reflections set to {vehicleReflectionLabels[idxVehicleReflections]} (saved to settings.json).");
         }
 
         private void ToggleSsao()
@@ -8573,6 +8568,12 @@ namespace MM2.UI
                 txtAntiAliasingValue.text = antiAliasingLabels[idxAntiAliasing];
             }
 
+            idxVehicleReflections = Mathf.Clamp(MM2GameSession.VehicleReflectionMode, 0, vehicleReflectionLabels.Length - 1);
+            if (txtVehicleReflectionsValue != null && idxVehicleReflections >= 0 && idxVehicleReflections < vehicleReflectionLabels.Length)
+            {
+                txtVehicleReflectionsValue.text = vehicleReflectionLabels[idxVehicleReflections];
+            }
+
             idxPhysicsEngine = Mathf.Clamp(MM2GameSession.PhysicsEngine, 0, physicsEngineLabels.Length - 1);
             if (txtPhysicsEngineValue != null && idxPhysicsEngine >= 0 && idxPhysicsEngine < physicsEngineLabels.Length)
             {
@@ -8634,10 +8635,6 @@ namespace MM2.UI
             {
                 imgDebugCheckboxBox.sprite = MM2GameSession.EnableDebugMode ? spCheckboxCheckedGreen : spCheckboxUnchecked;
             }
-            if (imgVehicleReflectionsCheckboxBox != null)
-            {
-                imgVehicleReflectionsCheckboxBox.sprite = MM2GameSession.EnableVehicleReflections ? spCheckboxCheckedGreen : spCheckboxUnchecked;
-            }
             if (imgSsaoCheckboxBox != null)
             {
                 imgSsaoCheckboxBox.sprite = MM2GameSession.EnableSsao ? spCheckboxCheckedGreen : spCheckboxUnchecked;
@@ -8666,6 +8663,7 @@ namespace MM2.UI
                 string fsrText = fsrModeLabels[idxFsrMode];
                 string anisoText = anisotropicLabels[idxAnisotropic];
                 string aaText = antiAliasingLabels[idxAntiAliasing];
+                string reflText = vehicleReflectionLabels[idxVehicleReflections];
 
                 txtOptionsHubSummary.text =
                     $"VIDEO OPTIONS\n" +
@@ -8674,7 +8672,7 @@ namespace MM2.UI
                     $"• Culling Depth: {visText}\n" +
                     $"• Shadows: {shadowText}   •   Upscaling: {fsrText}\n" +
                     $"• Anisotropic: {anisoText}   •   AA: {aaText}\n" +
-                    $"• Reflections: {(MM2GameSession.EnableVehicleReflections ? "On" : "Off")}   •   SSAO: {(MM2GameSession.EnableSsao ? "On" : "Off")}   •   Live UI: {(MM2GameSession.EnableLiveMenuBackground ? "On" : "Off")}   •   FPS: {(MM2GameSession.ShowFpsCounter ? "On" : "Off")}\n\n" +
+                    $"• Reflections: {reflText}   •   SSAO: {(MM2GameSession.EnableSsao ? "On" : "Off")}   •   Live UI: {(MM2GameSession.EnableLiveMenuBackground ? "On" : "Off")}   •   FPS: {(MM2GameSession.ShowFpsCounter ? "On" : "Off")}\n\n" +
                     $"CONTROLLER OPTIONS\n" +
                     $"• Device: {ctrlText}\n" +
                     $"• Sensitivity: {MM2GameSession.SteeringSensitivity}%   •   Dead Zone: {MM2GameSession.ControllerDeadZone}%\n\n" +

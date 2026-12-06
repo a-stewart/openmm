@@ -612,6 +612,17 @@ namespace MM2.Archive
             // Update rain particle follower and audio crossfade
             UpdateWeatherEffectsAndAudio(dt);
 
+            // Lazily attach real-time car reflection probe once PlayerVehicle is ready (zero cost when mode != 2)
+            if (MM2GameSession.VehicleReflectionMode == 2 && playerCarReflectionProbe == null)
+            {
+                carProbeRetryTimer -= dt;
+                if (carProbeRetryTimer <= 0f)
+                {
+                    carProbeRetryTimer = 0.5f;
+                    SyncCarReflectionProbe();
+                }
+            }
+
             if (toastTimer > 0f)
             {
                 toastTimer = Mathf.Max(0f, toastTimer - Time.unscaledDeltaTime);
@@ -1190,11 +1201,15 @@ namespace MM2.Archive
         }
 
         private Cubemap envReflectionCubemap;
+        private ReflectionProbe playerCarReflectionProbe;
+        private float carProbeRetryTimer;
 
         public void RefreshReflectionSetting()
         {
-            if (!MM2GameSession.EnableVehicleReflections)
+            int mode = Mathf.Clamp(MM2GameSession.VehicleReflectionMode, 0, 2);
+            if (mode == 0)
             {
+                DestroyCarReflectionProbe();
                 RenderSettings.defaultReflectionMode = DefaultReflectionMode.Skybox;
                 RenderSettings.customReflectionTexture = null;
                 bool isRainy = CurrentWeatherIndex == 3;
@@ -1206,12 +1221,64 @@ namespace MM2.Archive
             int combinedIdx = CurrentWeatherIndex + CurrentTimeOfDayIndex * 4;
             LightConditionSpec lt = lightSpecs[Mathf.Clamp(combinedIdx, 0, 15)];
             UpdateEnvironmentReflectionCubemap(CurrentTimeOfDayIndex, CurrentWeatherIndex, lt.KeyColor, lt.AmbientColor);
+            SyncCarReflectionProbe();
+        }
+
+        private void DestroyCarReflectionProbe()
+        {
+            QualitySettings.realtimeReflectionProbes = false;
+            if (playerCarReflectionProbe != null)
+            {
+                Destroy(playerCarReflectionProbe.gameObject);
+                playerCarReflectionProbe = null;
+            }
+        }
+
+        private void SyncCarReflectionProbe()
+        {
+            if (MM2GameSession.VehicleReflectionMode != 2)
+            {
+                DestroyCarReflectionProbe();
+                return;
+            }
+
+            QualitySettings.realtimeReflectionProbes = true;
+
+            if (playerCarReflectionProbe == null)
+            {
+                ArcadeVehicleController playerCar = FindFirstObjectByType<ArcadeVehicleController>();
+                if (playerCar == null) return;
+
+                GameObject probeGo = new GameObject("MM2_CarReflectionProbe");
+                probeGo.transform.SetParent(playerCar.transform, false);
+                probeGo.transform.localPosition = new Vector3(0f, 1.85f, 0f);
+                probeGo.transform.localRotation = Quaternion.identity;
+
+                playerCarReflectionProbe = probeGo.AddComponent<ReflectionProbe>();
+                playerCarReflectionProbe.mode = ReflectionProbeMode.Realtime;
+                playerCarReflectionProbe.refreshMode = ReflectionProbeRefreshMode.EveryFrame;
+                playerCarReflectionProbe.timeSlicingMode = ReflectionProbeTimeSlicingMode.IndividualFaces;
+                playerCarReflectionProbe.resolution = 128;
+                playerCarReflectionProbe.nearClipPlane = 2.6f;
+                playerCarReflectionProbe.farClipPlane = 800f;
+                playerCarReflectionProbe.hdr = false;
+                playerCarReflectionProbe.boxProjection = false;
+                playerCarReflectionProbe.size = new Vector3(16f, 10f, 16f);
+                playerCarReflectionProbe.importance = 10;
+                playerCarReflectionProbe.cullingMask = ~(1 << 30 | 1 << 5);
+                playerCarReflectionProbe.clearFlags = ReflectionProbeClearFlags.SolidColor;
+            }
+
+            playerCarReflectionProbe.backgroundColor = RenderSettings.fogColor;
+            playerCarReflectionProbe.intensity = CurrentTimeOfDayIndex == 3 ? 0.75f : 1.0f;
+            playerCarReflectionProbe.enabled = true;
         }
 
         private void UpdateEnvironmentReflectionCubemap(int todIdx, int weathIdx, Color keyCol, Color ambCol)
         {
-            if (!MM2GameSession.EnableVehicleReflections)
+            if (MM2GameSession.VehicleReflectionMode <= 0)
             {
+                DestroyCarReflectionProbe();
                 RenderSettings.defaultReflectionMode = DefaultReflectionMode.Skybox;
                 RenderSettings.customReflectionTexture = null;
                 return;
@@ -1311,6 +1378,7 @@ namespace MM2.Archive
             RenderSettings.defaultReflectionMode = DefaultReflectionMode.Custom;
             RenderSettings.customReflectionTexture = envReflectionCubemap;
             RenderSettings.reflectionIntensity = reflIntensity;
+            SyncCarReflectionProbe();
         }
 
         private static Vector3 CubemapTexelDirection(CubemapFace face, float u, float v)
