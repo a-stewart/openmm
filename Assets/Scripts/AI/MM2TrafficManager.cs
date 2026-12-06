@@ -155,11 +155,24 @@ namespace MM2.AI
         private float spawnCheckTimer;
         private bool nightOrBadWeatherLights;
 
-        private const float MinSpawnDistFromPlayer = 48f;
-        private const float MaxSpawnDistFromPlayer = 195f;
-        private const float DespawnDistAhead = 235f;
-        private const float DespawnDistBehind = 145f;
+        private const float BaseMinSpawnDistFromPlayer = 48f;
+        private const float BaseFrontMinSpawnDistFromPlayer = 72f;
+        private const float BaseMaxSpawnDistFromPlayer = 195f;
+        private const float BaseDespawnDistAhead = 235f;
+        private const float BaseDespawnDistBehind = 145f;
+        private const float BaseInitialMinSpawnDist = 26f;
+        private const float BaseInitialMaxSpawnDist = 165f;
         private const float MinVehicleSpacing = 14f;
+        private const int MaxActiveTrafficVehiclesCap = 160;
+
+        private float spawnDistanceScale = 1f;
+        private float minSpawnDistFromPlayer = BaseMinSpawnDistFromPlayer;
+        private float frontMinSpawnDistFromPlayer = BaseFrontMinSpawnDistFromPlayer;
+        private float maxSpawnDistFromPlayer = BaseMaxSpawnDistFromPlayer;
+        private float despawnDistAhead = BaseDespawnDistAhead;
+        private float despawnDistBehind = BaseDespawnDistBehind;
+        private float initialMinSpawnDist = BaseInitialMinSpawnDist;
+        private float initialMaxSpawnDist = BaseInitialMaxSpawnDist;
 
         public IReadOnlyList<MM2AmbientVehicleAgent> ActiveAgents => activeAgents;
 
@@ -211,22 +224,51 @@ namespace MM2.AI
                 MM2GameSession.TimeOfDayIndex >= 2 ||
                 MM2GameSession.WeatherIndex >= 2;
 
-            float density01 = Mathf.Clamp01(MM2GameSession.TrafficDensity / 100f);
-            if (MM2GameSession.TrafficDensity <= 0)
-            {
-                targetVehicleCount = 0;
-            }
-            else
-            {
-                targetVehicleCount = Mathf.RoundToInt(Mathf.Lerp(5f, 40f, density01));
-            }
+            ApplySpawnDistanceSettings();
 
             if (targetVehicleCount > 0 && playerTransform != null)
             {
                 PopulateInitialTraffic();
             }
 
-            Debug.Log($"[MM2TrafficManager] Initialized with TrafficDensity={MM2GameSession.TrafficDensity}% -> targetVehicleCount={targetVehicleCount} (spawned {activeAgents.Count}).");
+            Debug.Log($"[MM2TrafficManager] Initialized with TrafficDensity={MM2GameSession.TrafficDensity}%, TrafficSpawnDistance={MM2GameSession.TrafficSpawnDistance}m ({spawnDistanceScale:0.00}x) -> targetVehicleCount={targetVehicleCount} (spawned {activeAgents.Count}).");
+        }
+
+        public void ApplySpawnDistanceSettings()
+        {
+            spawnDistanceScale = MM2GameSession.GetTrafficSpawnScale();
+            minSpawnDistFromPlayer = BaseMinSpawnDistFromPlayer * spawnDistanceScale;
+            frontMinSpawnDistFromPlayer = BaseFrontMinSpawnDistFromPlayer * spawnDistanceScale;
+            maxSpawnDistFromPlayer = BaseMaxSpawnDistFromPlayer * spawnDistanceScale;
+            despawnDistAhead = BaseDespawnDistAhead * spawnDistanceScale;
+            despawnDistBehind = BaseDespawnDistBehind * spawnDistanceScale;
+            initialMinSpawnDist = BaseInitialMinSpawnDist * spawnDistanceScale;
+            initialMaxSpawnDist = BaseInitialMaxSpawnDist * spawnDistanceScale;
+
+            if (aiMap == null || aiMap.DirectedRoads.Count == 0 || MM2GameSession.TrafficDensity <= 0)
+            {
+                targetVehicleCount = 0;
+            }
+            else
+            {
+                float density01 = Mathf.Clamp01(MM2GameSession.TrafficDensity / 100f);
+                float baseCount = Mathf.Lerp(5f, 40f, density01);
+                // 2D city road area within the active spawn radius scales with spawnDistanceScale^2
+                targetVehicleCount = Mathf.Clamp(
+                    Mathf.RoundToInt(baseCount * spawnDistanceScale * spawnDistanceScale),
+                    1,
+                    MaxActiveTrafficVehiclesCap);
+            }
+
+            while (activeAgents.Count > targetVehicleCount)
+            {
+                int lastIdx = activeAgents.Count - 1;
+                if (activeAgents[lastIdx] != null && activeAgents[lastIdx].gameObject != null)
+                {
+                    Destroy(activeAgents[lastIdx].gameObject);
+                }
+                activeAgents.RemoveAt(lastIdx);
+            }
         }
 
         public void ClearTraffic()
@@ -291,7 +333,7 @@ namespace MM2.AI
                 Vector3 toAgent = agent.transform.position - playerPos;
                 float distSq = toAgent.sqrMagnitude;
                 float forwardDot = Vector3.Dot(toAgent.normalized, playerForward);
-                float maxAllowedDist = forwardDot >= -0.15f ? DespawnDistAhead : DespawnDistBehind;
+                float maxAllowedDist = forwardDot >= -0.15f ? despawnDistAhead : despawnDistBehind;
 
                 if (distSq > maxAllowedDist * maxAllowedDist)
                 {
@@ -1356,8 +1398,8 @@ namespace MM2.AI
             if (playerFwd.sqrMagnitude > 0.001f) playerFwd.Normalize();
             else playerFwd = Vector3.forward;
 
-            float minDist = initialPopulate ? 26f : MinSpawnDistFromPlayer;
-            float maxDist = initialPopulate ? 165f : MaxSpawnDistFromPlayer;
+            float minDist = initialPopulate ? initialMinSpawnDist : minSpawnDistFromPlayer;
+            float maxDist = initialPopulate ? initialMaxSpawnDist : maxSpawnDistFromPlayer;
 
             int roadCount = aiMap.DirectedRoads.Count;
             MM2AiMapData.BaiDirectedRoad chosenRoad = null;
@@ -1368,7 +1410,8 @@ namespace MM2.AI
             Vector3 spawnUp = Vector3.up;
 
             // Sample candidate roads around the player
-            for (int attempt = 0; attempt < 90; attempt++)
+            int maxAttempts = Mathf.Clamp(Mathf.RoundToInt(90f / Mathf.Min(1f, spawnDistanceScale)), 90, 180);
+            for (int attempt = 0; attempt < maxAttempts; attempt++)
             {
                 MM2AiMapData.BaiDirectedRoad road = aiMap.DirectedRoads[rng.Next(roadCount)];
                 if (road.DensityMultiplier <= 0.01f || road.LaneCount == 0 || road.TotalLength < 10f)
@@ -1409,8 +1452,8 @@ namespace MM2.AI
                     {
                         continue;
                     }
-                    // Avoid popping directly in close front line-of-sight (< 72m right in front of camera)
-                    if (fwdDot > 0.65f && distSq < 72f * 72f)
+                    // Avoid popping directly in close front line-of-sight
+                    if (fwdDot > 0.65f && distSq < frontMinSpawnDistFromPlayer * frontMinSpawnDistFromPlayer)
                     {
                         continue;
                     }

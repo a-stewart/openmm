@@ -225,6 +225,7 @@ namespace MM2.UI
         public int FsrMode = 0; // 0 = Off (Native 100%), 1 = Ultra Quality (77%), 2 = Quality (67%), 3 = Balanced (59%), 4 = Performance (50%)
         public int RoomVisibilityMode = 1; // 0 = Visible CPVS Rooms (MM2 Default), 1 = 2 Hops (Extended), 2 = 3 Hops, 3 = Full Map
         public int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
+        public int TrafficSpawnDistance = 48; // Min spawn distance in meters (48 = 1.0x default; scales max/despawn & density proportionally)
         public int InputDevice = 0; // 0 = Keyboard, 1 = Controller, 2 = Racing Wheel
         public int WheelSensitivity = 0; // 0 = Standard (1:1), 1 = Medium (1.5x), 2 = High (2.2x)
         public int SteeringSensitivity = 50; // 0..100 (50 = 1.0x default)
@@ -275,6 +276,14 @@ namespace MM2.UI
         public static int FsrMode = 0; // 0 = Off (Native 100%), 1 = Ultra Quality (77%), 2 = Quality (67%), 3 = Balanced (59%), 4 = Performance (50%)
         public static int RoomVisibilityMode = 1; // 0 = Visible CPVS Rooms (MM2 Default), 1 = 2 Hops (Extended), 2 = 3 Hops, 3 = Full Map
         public static int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
+        public const int DefaultTrafficSpawnDistance = 48;
+        public const int MinTrafficSpawnDistance = 24;
+        public const int MaxTrafficSpawnDistance = 240;
+        public static int TrafficSpawnDistance = DefaultTrafficSpawnDistance;
+        public static float GetTrafficSpawnScale()
+        {
+            return Mathf.Clamp(TrafficSpawnDistance, MinTrafficSpawnDistance, MaxTrafficSpawnDistance) / (float)DefaultTrafficSpawnDistance;
+        }
         public static int InputDevice = 0; // 0 = Keyboard, 1 = Controller, 2 = Racing Wheel
         public static int WheelSensitivity = 0; // 0 = Standard (1:1), 1 = Medium (1.5x), 2 = High (2.2x)
         public static int SteeringSensitivity = 50; // 0..100 (50 = 1.0x default)
@@ -378,6 +387,9 @@ namespace MM2.UI
                         FsrMode = Mathf.Clamp(data.FsrMode, 0, 4);
                         RoomVisibilityMode = Mathf.Clamp(data.RoomVisibilityMode, 0, 3);
                         PhysicsEngine = Mathf.Clamp(data.PhysicsEngine, 0, 1);
+                        TrafficSpawnDistance = data.TrafficSpawnDistance > 0
+                            ? Mathf.Clamp(data.TrafficSpawnDistance, MinTrafficSpawnDistance, MaxTrafficSpawnDistance)
+                            : DefaultTrafficSpawnDistance;
                         InputDevice = Mathf.Clamp(data.InputDevice, 0, 2);
                         WheelSensitivity = Mathf.Clamp(data.WheelSensitivity, 0, 2);
                         SteeringSensitivity = Mathf.Clamp(data.SteeringSensitivity, 0, 100);
@@ -448,6 +460,7 @@ namespace MM2.UI
                     FsrMode = Mathf.Clamp(FsrMode, 0, 4),
                     RoomVisibilityMode = Mathf.Clamp(RoomVisibilityMode, 0, 3),
                     PhysicsEngine = Mathf.Clamp(PhysicsEngine, 0, 1),
+                    TrafficSpawnDistance = Mathf.Clamp(TrafficSpawnDistance, MinTrafficSpawnDistance, MaxTrafficSpawnDistance),
                     InputDevice = Mathf.Clamp(InputDevice, 0, 2),
                     WheelSensitivity = Mathf.Clamp(WheelSensitivity, 0, 2),
                     SteeringSensitivity = Mathf.Clamp(SteeringSensitivity, 0, 100),
@@ -2528,6 +2541,7 @@ namespace MM2.UI
         private Text txtShadowQualityValue;
         private Text txtFsrModeValue;
         private Text txtPhysicsEngineValue;
+        private Text txtTrafficSpawnDistanceValue;
         private Text txtInputDeviceValue;
         private GameObject rowWheelSensitivity;
         private Text txtWheelSensitivityValue;
@@ -2573,6 +2587,21 @@ namespace MM2.UI
         private int idxFsrMode = 0;
         private static readonly string[] physicsEngineLabels = { "Open Madness Arcade", "Authentic MM2 (AGE)" };
         private int idxPhysicsEngine = 0;
+        private static readonly int[] trafficSpawnDistancePresets = { 32, 40, 48, 64, 80, 96, 120, 144, 168, 192 };
+        private static readonly string[] trafficSpawnDistanceLabels =
+        {
+            "32 m (0.67x)",
+            "40 m (0.83x)",
+            "48 m (1.0x Default)",
+            "64 m (1.33x)",
+            "80 m (1.67x)",
+            "96 m (2.0x)",
+            "120 m (2.5x)",
+            "144 m (3.0x)",
+            "168 m (3.5x)",
+            "192 m (4.0x)"
+        };
+        private int idxTrafficSpawnDistance = 2;
         private static readonly string[] inputDeviceLabels = { "Keyboard", "Controller", "Racing Wheel" };
         private int idxInputDevice = 0;
         private static readonly string[] wheelSensitivityLabels = { "Standard (1:1)", "Medium (1.5x)", "High (2.2x)" };
@@ -6353,6 +6382,7 @@ namespace MM2.UI
                 ? Mathf.Clamp(MM2GameSession.SavedWindowMode, 0, windowModeLabels.Length - 1)
                 : MM2GameSession.WindowModeIndexFromFullScreenMode(Screen.fullScreenMode);
             idxPhysicsEngine = Mathf.Clamp(MM2GameSession.PhysicsEngine, 0, physicsEngineLabels.Length - 1);
+            idxTrafficSpawnDistance = FindNearestTrafficSpawnPresetIndex(MM2GameSession.TrafficSpawnDistance);
             idxInputDevice = Mathf.Clamp(MM2GameSession.InputDevice, 0, inputDeviceLabels.Length - 1);
             idxWheelSensitivity = Mathf.Clamp(MM2GameSession.WheelSensitivity, 0, wheelSensitivityLabels.Length - 1);
         }
@@ -7406,13 +7436,15 @@ namespace MM2.UI
                 "• Physics Engine:\n" +
                 "  - Open Madness Arcade: Hybrid WheelCollider physics with arcade cornering & curb-climb assists.\n" +
                 "  - Authentic MM2 (AGE): Brush-tire, raycast suspension, and coupled drivetrain simulation ported from Angel Game Engine.\n\n" +
+                "• Traffic Spawn Distance:\n" +
+                "  Sets the minimum ambient traffic spawn distance (default 48 m). Max spawn, despawn, patrol cop distances, and active vehicle count scale proportionally to preserve traffic density.\n\n" +
                 "• Debug Mode:\n" +
                 "  Displays Crash Course distance, telemetry, and damage diagnostic overlays during driving.",
                 24f,
                 86f,
                 640f,
                 596f,
-                23,
+                21,
                 TextAnchor.UpperLeft,
                 bodyWhite,
                 fontUIBold
@@ -7423,7 +7455,7 @@ namespace MM2.UI
             txtGameplayOptionsBottomHelp = CreateShadowLabel(
                 "Txt_GameplayBottomHelp",
                 helpBox.transform,
-                "Configure physics engine and gameplay toggles, or click BACK to return to Options.",
+                "Configure physics engine, traffic spawn distance, and gameplay toggles, or click BACK to return to Options.",
                 22f,
                 16f,
                 650f,
@@ -7453,11 +7485,28 @@ namespace MM2.UI
                 getOptionsDynamic: () => physicsEngineLabels
             );
 
-            CreateSolidRect("Divider_GameplayMid", parent, 832f, 296f, 1088f, 4f, new Color32(8, 8, 52, 255));
+            CreateShadowLabel("Lbl_TrafficSpawnDistance", parent, "TRAFFIC SPAWN", 860f, 278f, 330f, 60f, 34, TextAnchor.MiddleRight, Color.white);
+            txtTrafficSpawnDistanceValue = CreateSelectorBoxWithSteppers(
+                parent,
+                "Selector_TrafficSpawnDistance",
+                1215f,
+                278f,
+                580f,
+                60f,
+                FormatTrafficSpawnDistanceLabel(MM2GameSession.TrafficSpawnDistance),
+                onUp: () => CycleTrafficSpawnDistance(-1),
+                onDown: () => CycleTrafficSpawnDistance(1),
+                options: trafficSpawnDistanceLabels,
+                getCurrentIndex: () => FindNearestTrafficSpawnPresetIndex(MM2GameSession.TrafficSpawnDistance),
+                onSelectIndex: SetTrafficSpawnDistanceIndex,
+                getOptionsDynamic: () => trafficSpawnDistanceLabels
+            );
+
+            CreateSolidRect("Divider_GameplayMid", parent, 832f, 378f, 1088f, 4f, new Color32(8, 8, 52, 255));
 
             // Debug Mode Checkbox
             GameObject dbgChkRow = CreateUIObject("Row_ToggleDebugMode", parent);
-            SetTopLeftRect(dbgChkRow.GetComponent<RectTransform>(), 910f, 336f, 860f, 64f);
+            SetTopLeftRect(dbgChkRow.GetComponent<RectTransform>(), 910f, 418f, 860f, 64f);
             Image dbgRowHit = dbgChkRow.AddComponent<Image>();
             dbgRowHit.color = new Color(0f, 0f, 0f, 0f);
 
@@ -7900,6 +7949,63 @@ namespace MM2.UI
 
             RefreshOptionsUI();
             SetGameplayOptionsStatus($"Physics engine set to {physicsEngineLabels[idxPhysicsEngine]} (saved to settings.json).");
+        }
+
+        private static int FindNearestTrafficSpawnPresetIndex(int meters)
+        {
+            int bestIdx = 2; // 48 m default
+            int bestDiff = int.MaxValue;
+            for (int i = 0; i < trafficSpawnDistancePresets.Length; i++)
+            {
+                int diff = Mathf.Abs(trafficSpawnDistancePresets[i] - meters);
+                if (diff < bestDiff)
+                {
+                    bestDiff = diff;
+                    bestIdx = i;
+                }
+            }
+            return bestIdx;
+        }
+
+        private static string FormatTrafficSpawnDistanceLabel(int meters)
+        {
+            int clamped = Mathf.Clamp(meters, MM2GameSession.MinTrafficSpawnDistance, MM2GameSession.MaxTrafficSpawnDistance);
+            for (int i = 0; i < trafficSpawnDistancePresets.Length; i++)
+            {
+                if (trafficSpawnDistancePresets[i] == clamped)
+                {
+                    return trafficSpawnDistanceLabels[i];
+                }
+            }
+            float scale = clamped / (float)MM2GameSession.DefaultTrafficSpawnDistance;
+            return $"{clamped} m ({scale:0.00}x)";
+        }
+
+        private void CycleTrafficSpawnDistance(int dir)
+        {
+            int cur = FindNearestTrafficSpawnPresetIndex(MM2GameSession.TrafficSpawnDistance);
+            int next = Mathf.Clamp(cur + dir, 0, trafficSpawnDistancePresets.Length - 1);
+            SetTrafficSpawnDistanceIndex(next);
+        }
+
+        private void SetTrafficSpawnDistanceIndex(int idx)
+        {
+            idxTrafficSpawnDistance = Mathf.Clamp(idx, 0, trafficSpawnDistancePresets.Length - 1);
+            MM2GameSession.TrafficSpawnDistance = trafficSpawnDistancePresets[idxTrafficSpawnDistance];
+            MM2GameSession.SaveSettings();
+
+            var trafficMgr = MM2.AI.MM2TrafficManager.Instance;
+            if (trafficMgr != null)
+            {
+                trafficMgr.ApplySpawnDistanceSettings();
+            }
+
+            float s = MM2GameSession.GetTrafficSpawnScale();
+            int minM = Mathf.RoundToInt(48f * s);
+            int frontM = Mathf.RoundToInt(72f * s);
+            int maxM = Mathf.RoundToInt(195f * s);
+            RefreshOptionsUI();
+            SetGameplayOptionsStatus($"Traffic spawn distance set to {minM} m ({s:0.00}x — front {frontM} m, max {maxM} m; saved to settings.json).");
         }
 
         private void CycleInputDevice(int dir)
@@ -8347,6 +8453,12 @@ namespace MM2.UI
                 txtPhysicsEngineValue.text = physicsEngineLabels[idxPhysicsEngine];
             }
 
+            idxTrafficSpawnDistance = FindNearestTrafficSpawnPresetIndex(MM2GameSession.TrafficSpawnDistance);
+            if (txtTrafficSpawnDistanceValue != null)
+            {
+                txtTrafficSpawnDistanceValue.text = FormatTrafficSpawnDistanceLabel(MM2GameSession.TrafficSpawnDistance);
+            }
+
             idxInputDevice = Mathf.Clamp(MM2GameSession.InputDevice, 0, inputDeviceLabels.Length - 1);
             if (txtInputDeviceValue != null && idxInputDevice >= 0 && idxInputDevice < inputDeviceLabels.Length)
             {
@@ -8439,6 +8551,7 @@ namespace MM2.UI
                     $"• Sensitivity: {MM2GameSession.SteeringSensitivity}%   •   Dead Zone: {MM2GameSession.ControllerDeadZone}%\n\n" +
                     $"GAMEPLAY OPTIONS\n" +
                     $"• Physics: {physText}\n" +
+                    $"• Traffic Spawn: {FormatTrafficSpawnDistanceLabel(MM2GameSession.TrafficSpawnDistance)}\n" +
                     $"• Debug Mode: {(MM2GameSession.EnableDebugMode ? "On" : "Off")}";
 
                 if (optionsHubSummaryContentRect != null && optionsHubSummaryScrollRect != null)

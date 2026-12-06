@@ -516,7 +516,8 @@ namespace MM2.AI
         {
             // Recycle patrol cop if too far from player
             float distSqToPlayer = (cop.transform.position - playerTransform.position).sqrMagnitude;
-            if (distSqToPlayer > 235f * 235f)
+            float copRecycleDist = 235f * MM2GameSession.GetTrafficSpawnScale();
+            if (distSqToPlayer > copRecycleDist * copRecycleDist)
             {
                 TryPlacePatrolCopOnRoad(cop, initialSpawn: false);
                 return;
@@ -1274,8 +1275,9 @@ namespace MM2.AI
                 road.SampleLanePose(lane, distAlong, out Vector3 pos, out Vector3 fwd, out Vector3 up);
 
                 float distSq = (pos - playerPos).sqrMagnitude;
-                float minD = initialSpawn ? 55f : 70f;
-                float maxD = 195f;
+                float spawnScale = MM2GameSession.GetTrafficSpawnScale();
+                float minD = (initialSpawn ? 55f : 70f) * spawnScale;
+                float maxD = 195f * spawnScale;
                 if (distSq < minD * minD || distSq > maxD * maxD) continue;
 
                 cop.CurrentRoad = road;
