@@ -152,7 +152,7 @@ namespace MM2.Archive
                     tex.name = texName;
                     tex.wrapMode = TextureWrapMode.Repeat;
                     tex.filterMode = FilterMode.Bilinear;
-                    tex.anisoLevel = 4;
+                    tex.anisoLevel = Mathf.Max(1, MM2EnvironmentManager.GetConfiguredAnisoLevel());
                     info = new DecodedTextureInfo { Texture = tex };
                 }
                 else
@@ -335,7 +335,7 @@ namespace MM2.Archive
             tex.wrapModeU = (isClampedFoliage && clampU) ? TextureWrapMode.Clamp : tex.wrapMode;
             tex.wrapModeV = (isClampedFoliage && clampV) ? TextureWrapMode.Clamp : tex.wrapMode;
             tex.filterMode = FilterMode.Bilinear;
-            tex.anisoLevel = 4;
+            tex.anisoLevel = Mathf.Max(1, MM2EnvironmentManager.GetConfiguredAnisoLevel());
             tex.SetPixels32(pixels);
             tex.Apply(true, false);
 
@@ -496,7 +496,7 @@ namespace MM2.Archive
 
             tex.wrapMode = isClampedFoliage ? TextureWrapMode.Clamp : TextureWrapMode.Repeat;
             tex.filterMode = FilterMode.Bilinear;
-            tex.anisoLevel = forUi ? 1 : 4;
+            tex.anisoLevel = forUi ? 1 : Mathf.Max(1, MM2EnvironmentManager.GetConfiguredAnisoLevel());
             tex.SetPixels32(pixels);
             tex.Apply(!forUi, false);
 
@@ -640,7 +640,7 @@ namespace MM2.Archive
             tex.name = name;
             tex.wrapMode = forUi ? TextureWrapMode.Clamp : TextureWrapMode.Repeat;
             tex.filterMode = FilterMode.Bilinear;
-            tex.anisoLevel = forUi ? 1 : 4;
+            tex.anisoLevel = forUi ? 1 : Mathf.Max(1, MM2EnvironmentManager.GetConfiguredAnisoLevel());
             tex.SetPixels32(finalPixels);
             tex.Apply(!forUi, false);
 

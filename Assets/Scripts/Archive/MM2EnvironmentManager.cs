@@ -384,12 +384,48 @@ namespace MM2.Archive
         /// - `ScreenSpaceAmbientOcclusion`: Full-res DepthNormals SSAO is very costly at 4K and adds a
         ///   full-scene DepthNormals prepass; gated behind `MM2GameSession.EnableSsao` (default off).
         /// </summary>
+        public static int GetConfiguredAnisoLevel()
+        {
+            switch (MM2GameSession.AnisotropicMode)
+            {
+                case 0: return 0;
+                case 2: return 8;
+                case 3: return 16;
+                case 1:
+                default: return 4;
+            }
+        }
+
         public static void ApplyUrpPerformanceSettings()
         {
             bool enableSsao = MM2GameSession.EnableSsao;
             int shadowQuality = Mathf.Clamp(MM2GameSession.ShadowQuality, 0, 4);
             int fsrMode = Mathf.Clamp(MM2GameSession.FsrMode, 0, 4);
             bool enableFsr = fsrMode > 0;
+            int anisoMode = Mathf.Clamp(MM2GameSession.AnisotropicMode, 0, 3);
+            int aaMode = Mathf.Clamp(MM2GameSession.AntiAliasingMode, 0, 3);
+
+            // Global Anisotropic Filtering (Off = 0 cost, 4x, 8x, or 16x for crisp grazing-angle roads & facades)
+            switch (anisoMode)
+            {
+                case 0:
+                    QualitySettings.anisotropicFiltering = AnisotropicFiltering.Disable;
+                    Texture.SetGlobalAnisotropicFilteringLimits(1, 1);
+                    break;
+                case 2:
+                    QualitySettings.anisotropicFiltering = AnisotropicFiltering.Enable;
+                    Texture.SetGlobalAnisotropicFilteringLimits(8, 8);
+                    break;
+                case 3:
+                    QualitySettings.anisotropicFiltering = AnisotropicFiltering.ForceEnable;
+                    Texture.SetGlobalAnisotropicFilteringLimits(16, 16);
+                    break;
+                case 1:
+                default:
+                    QualitySettings.anisotropicFiltering = AnisotropicFiltering.Enable;
+                    Texture.SetGlobalAnisotropicFilteringLimits(4, 4);
+                    break;
+            }
 
             ApplyUrpSettingsToAsset(QualitySettings.renderPipeline as UniversalRenderPipelineAsset, enableSsao, shadowQuality, fsrMode);
             if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset gUrp &&
@@ -398,10 +434,19 @@ namespace MM2.Archive
                 ApplyUrpSettingsToAsset(gUrp, enableSsao, shadowQuality, fsrMode);
             }
 
-            // URP runs AMD FSR 1.0 (EASU + RCAS) inside FinalPost, which requires
+            // URP runs FSR 1.0 and FXAA/SMAA/TAA inside FinalPost / PostProcessPass, which requires
             // UniversalAdditionalCameraData.renderPostProcessing = true on the 3D display camera.
-            // Keep renderPostProcessing disabled when FSR is Off to avoid unnecessary pass overhead,
+            // Keep renderPostProcessing disabled when all post/upscaling/AA options are Off for zero pass overhead,
             // and never enable it on offscreen RenderTexture or UI-only cameras.
+            bool needsPostProcessing = enableFsr || aaMode > 0;
+            AntialiasingMode desiredAa = AntialiasingMode.None;
+            switch (aaMode)
+            {
+                case 1: desiredAa = AntialiasingMode.FastApproximateAntialiasing; break;
+                case 2: desiredAa = AntialiasingMode.SubpixelMorphologicalAntiAliasing; break;
+                case 3: desiredAa = AntialiasingMode.TemporalAntiAliasing; break;
+            }
+
             Camera[] cameras = UnityEngine.Object.FindObjectsByType<Camera>(FindObjectsInactive.Include, FindObjectsSortMode.None);
             for (int i = 0; i < cameras.Length; i++)
             {
@@ -412,7 +457,9 @@ namespace MM2.Archive
                 UniversalAdditionalCameraData camData = cam.GetUniversalAdditionalCameraData();
                 if (camData != null)
                 {
-                    camData.renderPostProcessing = enableFsr;
+                    camData.renderPostProcessing = needsPostProcessing;
+                    camData.antialiasing = desiredAa;
+                    camData.antialiasingQuality = AntialiasingQuality.Medium;
                 }
             }
 

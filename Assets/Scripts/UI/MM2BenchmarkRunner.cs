@@ -135,6 +135,8 @@ namespace MM2.UI
         private static int cliShadows = -1;
         private static int cliFsr = -1;
         private static int cliPhysics = -1;
+        private static int cliAniso = -1;
+        private static int cliAa = -1;
         private static string cliTimeOfDay = "";
         private static string cliWeather = "";
 
@@ -210,6 +212,14 @@ namespace MM2.UI
                 else if (string.Equals(a, "--physics", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                 {
                     if (int.TryParse(args[++i], out int v)) cliPhysics = Mathf.Clamp(v, 0, 1);
+                }
+                else if (string.Equals(a, "--aniso", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    if (int.TryParse(args[++i], out int v)) cliAniso = Mathf.Clamp(v, 0, 3);
+                }
+                else if (string.Equals(a, "--aa", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    if (int.TryParse(args[++i], out int v)) cliAa = Mathf.Clamp(v, 0, 3);
                 }
                 else if (string.Equals(a, "--time", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                 {
@@ -351,6 +361,8 @@ namespace MM2.UI
             if (cliShadows >= 0) MM2GameSession.ShadowQuality = cliShadows;
             if (cliFsr >= 0) MM2GameSession.FsrMode = cliFsr;
             if (cliPhysics >= 0) MM2GameSession.PhysicsEngine = cliPhysics;
+            if (cliAniso >= 0) MM2GameSession.AnisotropicMode = cliAniso;
+            if (cliAa >= 0) MM2GameSession.AntiAliasingMode = cliAa;
             MM2GameSession.ShowFpsCounter = true;
             MM2GameSession.EnableDebugMode = true;
 
@@ -878,6 +890,8 @@ namespace MM2.UI
             sb.AppendLine($"    \"cullingMode\": {MM2GameSession.RoomVisibilityMode},");
             sb.AppendLine($"    \"shadowQuality\": {MM2GameSession.ShadowQuality},");
             sb.AppendLine($"    \"fsrMode\": {MM2GameSession.FsrMode},");
+            sb.AppendLine($"    \"anisotropicMode\": {MM2GameSession.AnisotropicMode},");
+            sb.AppendLine($"    \"antiAliasingMode\": {MM2GameSession.AntiAliasingMode},");
             sb.AppendLine($"    \"ssao\": {(MM2GameSession.EnableSsao ? "true" : "false")},");
             sb.AppendLine($"    \"reflections\": {(MM2GameSession.EnableVehicleReflections ? "true" : "false")},");
             sb.AppendLine($"    \"physicsEngine\": {MM2GameSession.PhysicsEngine},");

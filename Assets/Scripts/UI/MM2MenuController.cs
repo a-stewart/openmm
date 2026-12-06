@@ -223,6 +223,8 @@ namespace MM2.UI
         public bool EnableSsao = false; // Disabled by default for 4K GPU performance (see PC_Renderer.asset & AGENTS.md)
         public int ShadowQuality = 2; // 0 = Off, 1 = Low (1024/1c), 2 = Medium (2048/2c, Default), 3 = High (2048/4c), 4 = Ultra (4096/4c)
         public int FsrMode = 0; // 0 = Off (Native 100%), 1 = Ultra Quality (77%), 2 = Quality (67%), 3 = Balanced (59%), 4 = Performance (50%)
+        public int AnisotropicMode = 1; // 0 = Off, 1 = 4x (Default), 2 = 8x, 3 = 16x
+        public int AntiAliasingMode = 0; // 0 = Off, 1 = FXAA, 2 = SMAA, 3 = TAA
         public int RoomVisibilityMode = 1; // 0 = Visible CPVS Rooms (MM2 Default), 1 = 2 Hops (Extended), 2 = 3 Hops, 3 = Full Map
         public int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
         public int TrafficSpawnDistance = 48; // Min spawn distance in meters (48 = 1.0x default; scales max/despawn & density proportionally)
@@ -274,6 +276,8 @@ namespace MM2.UI
         public static bool EnableSsao = false; // Disabled by default for 4K GPU performance
         public static int ShadowQuality = 2; // 0 = Off, 1 = Low (1024/1c), 2 = Medium (2048/2c, Default), 3 = High (2048/4c), 4 = Ultra (4096/4c)
         public static int FsrMode = 0; // 0 = Off (Native 100%), 1 = Ultra Quality (77%), 2 = Quality (67%), 3 = Balanced (59%), 4 = Performance (50%)
+        public static int AnisotropicMode = 1; // 0 = Off, 1 = 4x (Default), 2 = 8x, 3 = 16x
+        public static int AntiAliasingMode = 0; // 0 = Off, 1 = FXAA, 2 = SMAA, 3 = TAA
         public static int RoomVisibilityMode = 1; // 0 = Visible CPVS Rooms (MM2 Default), 1 = 2 Hops (Extended), 2 = 3 Hops, 3 = Full Map
         public static int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
         public const int DefaultTrafficSpawnDistance = 48;
@@ -385,6 +389,8 @@ namespace MM2.UI
                         EnableSsao = data.EnableSsao;
                         ShadowQuality = Mathf.Clamp(data.ShadowQuality, 0, 4);
                         FsrMode = Mathf.Clamp(data.FsrMode, 0, 4);
+                        AnisotropicMode = Mathf.Clamp(data.AnisotropicMode, 0, 3);
+                        AntiAliasingMode = Mathf.Clamp(data.AntiAliasingMode, 0, 3);
                         RoomVisibilityMode = Mathf.Clamp(data.RoomVisibilityMode, 0, 3);
                         PhysicsEngine = Mathf.Clamp(data.PhysicsEngine, 0, 1);
                         TrafficSpawnDistance = data.TrafficSpawnDistance > 0
@@ -458,6 +464,8 @@ namespace MM2.UI
                     EnableSsao = EnableSsao,
                     ShadowQuality = Mathf.Clamp(ShadowQuality, 0, 4),
                     FsrMode = Mathf.Clamp(FsrMode, 0, 4),
+                    AnisotropicMode = Mathf.Clamp(AnisotropicMode, 0, 3),
+                    AntiAliasingMode = Mathf.Clamp(AntiAliasingMode, 0, 3),
                     RoomVisibilityMode = Mathf.Clamp(RoomVisibilityMode, 0, 3),
                     PhysicsEngine = Mathf.Clamp(PhysicsEngine, 0, 1),
                     TrafficSpawnDistance = Mathf.Clamp(TrafficSpawnDistance, MinTrafficSpawnDistance, MaxTrafficSpawnDistance),
@@ -2540,6 +2548,13 @@ namespace MM2.UI
         private Text txtRoomVisibilityValue;
         private Text txtShadowQualityValue;
         private Text txtFsrModeValue;
+        private Text txtAnisotropicValue;
+        private Text txtAntiAliasingValue;
+        private GameObject videoTabDisplayRoot;
+        private GameObject videoTabGraphicsRoot;
+        private Image imgVideoTabDisplayBg;
+        private Image imgVideoTabGraphicsBg;
+        private int activeVideoOptionsTab = 0; // 0 = Display & Quality, 1 = Graphics Enhancements
         private Text txtPhysicsEngineValue;
         private Text txtTrafficSpawnDistanceValue;
         private Text txtInputDeviceValue;
@@ -2585,6 +2600,10 @@ namespace MM2.UI
         private int idxShadowQuality = 2;
         private static readonly string[] fsrModeLabels = { "Off (Native 100%)", "FSR Ultra Quality (77%)", "FSR Quality (67%)", "FSR Balanced (59%)", "FSR Performance (50%)" };
         private int idxFsrMode = 0;
+        private static readonly string[] anisotropicLabels = { "Off", "4x (Default)", "8x", "16x (Sharpest)" };
+        private int idxAnisotropic = 1;
+        private static readonly string[] antiAliasingLabels = { "Off", "FXAA (Fast)", "SMAA (Crisp Edges)", "TAA (Temporal)" };
+        private int idxAntiAliasing = 0;
         private static readonly string[] physicsEngineLabels = { "Open Madness Arcade", "Authentic MM2 (AGE)" };
         private int idxPhysicsEngine = 0;
         private static readonly int[] trafficSpawnDistancePresets = { 32, 40, 48, 64, 80, 96, 120, 144, 168, 192 };
@@ -6804,6 +6823,8 @@ namespace MM2.UI
                     "• Culling Depth: Controls recursive CPVS room culling depth (MM2 default, 2–3 hops, or Full Map).\n\n" +
                     "• Shadow Quality: Controls directional sun shadow map size, cascade count, and distance (Medium uses 2048px with 2 cascades at 160m for crisp near-car shadows without 4-cascade overhead).\n\n" +
                     "• Upscaling (FSR): Enables AMD FidelityFX Super Resolution 1.0 to render 3D at a lower internal scale and upscale cleanly with edge-adaptive sharpening while keeping menus and HUD at native resolution.\n\n" +
+                    "• Anisotropic Filtering: Keeps road markings, cobblestones, and building walls sharp at steep grazing angles ahead of your vehicle (Off for zero filtering cost, up to 16x).\n\n" +
+                    "• Anti-Aliasing: Smooths jagged edges and shimmering on thin poles, bridge cables, and distant windows (Off, FXAA, SMAA, or TAA).\n\n" +
                     "• Vehicle Reflections: Enables sky-horizon reflection cubemaps and clearcoat paint shine.\n\n" +
                     "• Ambient Occlusion (SSAO): Adds soft contact shading in corners and crevices (off by default for maximum 4K frame rate).\n\n" +
                     "• Live 3D UI Background: Renders a live 3D city flyover behind the menu screens.\n\n" +
@@ -6858,12 +6879,23 @@ namespace MM2.UI
                 new Color32(255, 240, 20, 255)
             );
 
-            // 4. Right Column: Display Settings
-            CreateHeaderSubLabel("Lbl_VideoSectionHeader", parent, "DISPLAY SETTINGS:", 876f, 120f, 980f, 44f, 32, navyHeading);
+            // 4. Right Column: 2-Tab Sub-Navigation ([ DISPLAY ] / [ GRAPHICS ])
+            Button btnTabDisp = CreateGlowButton("Btn_VideoTabDisplay", parent, "DISPLAY", 876f, 112f, 440f, 64f, 26, () => SelectVideoOptionsTab(0));
+            imgVideoTabDisplayBg = btnTabDisp != null ? btnTabDisp.GetComponent<Image>() : null;
 
-            CreateShadowLabel("Lbl_Display", parent, "DISPLAY", 860f, 196f, 330f, 60f, 36, TextAnchor.MiddleRight, Color.white);
+            Button btnTabGfx = CreateGlowButton("Btn_VideoTabGraphics", parent, "GRAPHICS", 1336f, 112f, 460f, 64f, 26, () => SelectVideoOptionsTab(1));
+            imgVideoTabGraphicsBg = btnTabGfx != null ? btnTabGfx.GetComponent<Image>() : null;
+
+            videoTabDisplayRoot = CreateUIObject("VideoTab_Display", parent);
+            StretchFull(videoTabDisplayRoot.GetComponent<RectTransform>());
+
+            videoTabGraphicsRoot = CreateUIObject("VideoTab_Graphics", parent);
+            StretchFull(videoTabGraphicsRoot.GetComponent<RectTransform>());
+
+            // --- TAB 0: DISPLAY & PERFORMANCE ---
+            CreateShadowLabel("Lbl_Display", videoTabDisplayRoot.transform, "DISPLAY", 860f, 196f, 330f, 60f, 36, TextAnchor.MiddleRight, Color.white);
             txtDisplayValue = CreateSelectorBoxWithSteppers(
-                parent,
+                videoTabDisplayRoot.transform,
                 "Selector_Display",
                 1215f,
                 196f,
@@ -6878,9 +6910,9 @@ namespace MM2.UI
                 getOptionsDynamic: () => displayLabels
             );
 
-            CreateShadowLabel("Lbl_Resolution", parent, "RESOLUTION", 860f, 286f, 330f, 60f, 36, TextAnchor.MiddleRight, Color.white);
+            CreateShadowLabel("Lbl_Resolution", videoTabDisplayRoot.transform, "RESOLUTION", 860f, 286f, 330f, 60f, 36, TextAnchor.MiddleRight, Color.white);
             txtResolutionValue = CreateSelectorBoxWithSteppers(
-                parent,
+                videoTabDisplayRoot.transform,
                 "Selector_Resolution",
                 1215f,
                 286f,
@@ -6895,9 +6927,9 @@ namespace MM2.UI
                 getOptionsDynamic: () => resolutionLabels
             );
 
-            CreateShadowLabel("Lbl_WindowMode", parent, "WINDOW MODE", 860f, 376f, 330f, 60f, 36, TextAnchor.MiddleRight, Color.white);
+            CreateShadowLabel("Lbl_WindowMode", videoTabDisplayRoot.transform, "WINDOW MODE", 860f, 376f, 330f, 60f, 36, TextAnchor.MiddleRight, Color.white);
             txtWindowModeValue = CreateSelectorBoxWithSteppers(
-                parent,
+                videoTabDisplayRoot.transform,
                 "Selector_WindowMode",
                 1215f,
                 376f,
@@ -6913,9 +6945,9 @@ namespace MM2.UI
             );
 
             idxRoomVisibility = Mathf.Clamp(MM2GameSession.RoomVisibilityMode, 0, roomVisibilityLabels.Length - 1);
-            CreateShadowLabel("Lbl_RoomVisibility", parent, "CULLING DEPTH", 860f, 466f, 330f, 60f, 34, TextAnchor.MiddleRight, Color.white);
+            CreateShadowLabel("Lbl_RoomVisibility", videoTabDisplayRoot.transform, "CULLING DEPTH", 860f, 466f, 330f, 60f, 34, TextAnchor.MiddleRight, Color.white);
             txtRoomVisibilityValue = CreateSelectorBoxWithSteppers(
-                parent,
+                videoTabDisplayRoot.transform,
                 "Selector_RoomVisibility",
                 1215f,
                 466f,
@@ -6937,9 +6969,9 @@ namespace MM2.UI
             }
 
             idxShadowQuality = Mathf.Clamp(MM2GameSession.ShadowQuality, 0, shadowQualityLabels.Length - 1);
-            CreateShadowLabel("Lbl_ShadowQuality", parent, "SHADOW QUALITY", 860f, 556f, 330f, 60f, 34, TextAnchor.MiddleRight, Color.white);
+            CreateShadowLabel("Lbl_ShadowQuality", videoTabDisplayRoot.transform, "SHADOW QUALITY", 860f, 556f, 330f, 60f, 34, TextAnchor.MiddleRight, Color.white);
             txtShadowQualityValue = CreateSelectorBoxWithSteppers(
-                parent,
+                videoTabDisplayRoot.transform,
                 "Selector_ShadowQuality",
                 1215f,
                 556f,
@@ -6961,9 +6993,9 @@ namespace MM2.UI
             }
 
             idxFsrMode = Mathf.Clamp(MM2GameSession.FsrMode, 0, fsrModeLabels.Length - 1);
-            CreateShadowLabel("Lbl_FsrMode", parent, "UPSCALING (FSR)", 860f, 646f, 330f, 60f, 34, TextAnchor.MiddleRight, Color.white);
+            CreateShadowLabel("Lbl_FsrMode", videoTabDisplayRoot.transform, "UPSCALING (FSR)", 860f, 646f, 330f, 60f, 34, TextAnchor.MiddleRight, Color.white);
             txtFsrModeValue = CreateSelectorBoxWithSteppers(
-                parent,
+                videoTabDisplayRoot.transform,
                 "Selector_FsrMode",
                 1215f,
                 646f,
@@ -6983,6 +7015,45 @@ namespace MM2.UI
                 txtFsrModeValue.resizeTextMinSize = 20;
                 txtFsrModeValue.resizeTextMaxSize = 30;
             }
+
+            // --- TAB 1: GRAPHICS ENHANCEMENTS ---
+            idxAnisotropic = Mathf.Clamp(MM2GameSession.AnisotropicMode, 0, anisotropicLabels.Length - 1);
+            CreateShadowLabel("Lbl_Anisotropic", videoTabGraphicsRoot.transform, "ANISOTROPIC", 860f, 196f, 330f, 60f, 34, TextAnchor.MiddleRight, Color.white);
+            txtAnisotropicValue = CreateSelectorBoxWithSteppers(
+                videoTabGraphicsRoot.transform,
+                "Selector_Anisotropic",
+                1215f,
+                196f,
+                580f,
+                60f,
+                anisotropicLabels[idxAnisotropic],
+                onUp: () => CycleAnisotropicMode(-1),
+                onDown: () => CycleAnisotropicMode(1),
+                options: anisotropicLabels,
+                getCurrentIndex: () => idxAnisotropic,
+                onSelectIndex: SetAnisotropicModeIndex,
+                getOptionsDynamic: () => anisotropicLabels
+            );
+
+            idxAntiAliasing = Mathf.Clamp(MM2GameSession.AntiAliasingMode, 0, antiAliasingLabels.Length - 1);
+            CreateShadowLabel("Lbl_AntiAliasing", videoTabGraphicsRoot.transform, "ANTI-ALIASING", 860f, 286f, 330f, 60f, 34, TextAnchor.MiddleRight, Color.white);
+            txtAntiAliasingValue = CreateSelectorBoxWithSteppers(
+                videoTabGraphicsRoot.transform,
+                "Selector_AntiAliasing",
+                1215f,
+                286f,
+                580f,
+                60f,
+                antiAliasingLabels[idxAntiAliasing],
+                onUp: () => CycleAntiAliasingMode(-1),
+                onDown: () => CycleAntiAliasingMode(1),
+                options: antiAliasingLabels,
+                getCurrentIndex: () => idxAntiAliasing,
+                onSelectIndex: SetAntiAliasingModeIndex,
+                getOptionsDynamic: () => antiAliasingLabels
+            );
+
+            SelectVideoOptionsTab(0);
 
             // 5. Bottom Navigation: [ <-- BACK ] to Options Hub
             CreateLeftBackButton("Btn_VideoOptionsBack", parent, "BACK", 895f, 950f, 315f, 118f, 28, () =>
@@ -8412,6 +8483,49 @@ namespace MM2.UI
             SetVideoOptionsStatus($"Upscaling set to {fsrModeLabels[idxFsrMode]} (saved to settings.json).");
         }
 
+        private void SelectVideoOptionsTab(int tab)
+        {
+            CloseActiveDropdown();
+            activeVideoOptionsTab = Mathf.Clamp(tab, 0, 1);
+            if (videoTabDisplayRoot != null) videoTabDisplayRoot.SetActive(activeVideoOptionsTab == 0);
+            if (videoTabGraphicsRoot != null) videoTabGraphicsRoot.SetActive(activeVideoOptionsTab == 1);
+
+            Color activeTint = new Color32(255, 255, 255, 255);
+            Color inactiveTint = new Color32(165, 185, 225, 225);
+            if (imgVideoTabDisplayBg != null) imgVideoTabDisplayBg.color = activeVideoOptionsTab == 0 ? activeTint : inactiveTint;
+            if (imgVideoTabGraphicsBg != null) imgVideoTabGraphicsBg.color = activeVideoOptionsTab == 1 ? activeTint : inactiveTint;
+        }
+
+        private void CycleAnisotropicMode(int dir)
+        {
+            SetAnisotropicModeIndex((idxAnisotropic + dir + anisotropicLabels.Length) % anisotropicLabels.Length);
+        }
+
+        private void SetAnisotropicModeIndex(int idx)
+        {
+            idxAnisotropic = Mathf.Clamp(idx, 0, anisotropicLabels.Length - 1);
+            MM2GameSession.AnisotropicMode = idxAnisotropic;
+            MM2GameSession.SaveSettings();
+            MM2EnvironmentManager.ApplyUrpPerformanceSettings();
+            RefreshOptionsUI();
+            SetVideoOptionsStatus($"Anisotropic filtering set to {anisotropicLabels[idxAnisotropic]} (saved to settings.json).");
+        }
+
+        private void CycleAntiAliasingMode(int dir)
+        {
+            SetAntiAliasingModeIndex((idxAntiAliasing + dir + antiAliasingLabels.Length) % antiAliasingLabels.Length);
+        }
+
+        private void SetAntiAliasingModeIndex(int idx)
+        {
+            idxAntiAliasing = Mathf.Clamp(idx, 0, antiAliasingLabels.Length - 1);
+            MM2GameSession.AntiAliasingMode = idxAntiAliasing;
+            MM2GameSession.SaveSettings();
+            MM2EnvironmentManager.ApplyUrpPerformanceSettings();
+            RefreshOptionsUI();
+            SetVideoOptionsStatus($"Anti-aliasing set to {antiAliasingLabels[idxAntiAliasing]} (saved to settings.json).");
+        }
+
         private void RefreshOptionsUI()
         {
             if (txtDisplayValue != null && idxDisplay >= 0 && idxDisplay < displayLabels.Length)
@@ -8445,6 +8559,18 @@ namespace MM2.UI
             if (txtFsrModeValue != null && idxFsrMode >= 0 && idxFsrMode < fsrModeLabels.Length)
             {
                 txtFsrModeValue.text = fsrModeLabels[idxFsrMode];
+            }
+
+            idxAnisotropic = Mathf.Clamp(MM2GameSession.AnisotropicMode, 0, anisotropicLabels.Length - 1);
+            if (txtAnisotropicValue != null && idxAnisotropic >= 0 && idxAnisotropic < anisotropicLabels.Length)
+            {
+                txtAnisotropicValue.text = anisotropicLabels[idxAnisotropic];
+            }
+
+            idxAntiAliasing = Mathf.Clamp(MM2GameSession.AntiAliasingMode, 0, antiAliasingLabels.Length - 1);
+            if (txtAntiAliasingValue != null && idxAntiAliasing >= 0 && idxAntiAliasing < antiAliasingLabels.Length)
+            {
+                txtAntiAliasingValue.text = antiAliasingLabels[idxAntiAliasing];
             }
 
             idxPhysicsEngine = Mathf.Clamp(MM2GameSession.PhysicsEngine, 0, physicsEngineLabels.Length - 1);
@@ -8538,6 +8664,8 @@ namespace MM2.UI
                 string visText = roomVisibilityLabels[idxRoomVisibility];
                 string shadowText = shadowQualityLabels[idxShadowQuality];
                 string fsrText = fsrModeLabels[idxFsrMode];
+                string anisoText = anisotropicLabels[idxAnisotropic];
+                string aaText = antiAliasingLabels[idxAntiAliasing];
 
                 txtOptionsHubSummary.text =
                     $"VIDEO OPTIONS\n" +
@@ -8545,6 +8673,7 @@ namespace MM2.UI
                     $"• Resolution: {resText} ({winText})\n" +
                     $"• Culling Depth: {visText}\n" +
                     $"• Shadows: {shadowText}   •   Upscaling: {fsrText}\n" +
+                    $"• Anisotropic: {anisoText}   •   AA: {aaText}\n" +
                     $"• Reflections: {(MM2GameSession.EnableVehicleReflections ? "On" : "Off")}   •   SSAO: {(MM2GameSession.EnableSsao ? "On" : "Off")}   •   Live UI: {(MM2GameSession.EnableLiveMenuBackground ? "On" : "Off")}   •   FPS: {(MM2GameSession.ShowFpsCounter ? "On" : "Off")}\n\n" +
                     $"CONTROLLER OPTIONS\n" +
                     $"• Device: {ctrlText}\n" +
