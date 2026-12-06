@@ -142,6 +142,7 @@ namespace MM2.UI
         private static int cliWater = -1;
         private static int cliDynLights = -1;
         private static int cliNormals = -1;
+        private static int cliAtmosphere = -1;
         private static string cliTimeOfDay = "";
         private static string cliWeather = "";
 
@@ -245,6 +246,10 @@ namespace MM2.UI
                 else if (string.Equals(a, "--normals", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                 {
                     if (int.TryParse(args[++i], out int v)) cliNormals = Mathf.Clamp(v, 0, 2);
+                }
+                else if (string.Equals(a, "--atmosphere", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    if (int.TryParse(args[++i], out int v)) cliAtmosphere = Mathf.Clamp(v, 0, 1);
                 }
                 else if (string.Equals(a, "--time", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                 {
@@ -393,6 +398,7 @@ namespace MM2.UI
             if (cliWater >= 0) MM2GameSession.EnableEnhancedWater = cliWater > 0;
             if (cliDynLights >= 0) MM2GameSession.DynamicVehicleLightsMode = cliDynLights;
             if (cliNormals >= 0) MM2GameSession.SurfaceDetailMode = cliNormals;
+            if (cliAtmosphere >= 0) MM2GameSession.EnableAtmosphere = cliAtmosphere > 0;
             MM2GameSession.ShowFpsCounter = true;
             MM2GameSession.EnableDebugMode = true;
 
@@ -928,6 +934,7 @@ namespace MM2.UI
             sb.AppendLine($"    \"enhancedWater\": {(MM2GameSession.EnableEnhancedWater ? "true" : "false")},");
             sb.AppendLine($"    \"dynamicVehicleLights\": {MM2GameSession.DynamicVehicleLightsMode},");
             sb.AppendLine($"    \"surfaceDetailMode\": {MM2GameSession.SurfaceDetailMode},");
+            sb.AppendLine($"    \"atmosphere\": {(MM2GameSession.EnableAtmosphere ? "true" : "false")},");
             sb.AppendLine($"    \"physicsEngine\": {MM2GameSession.PhysicsEngine},");
             sb.AppendLine($"    \"trafficDensity\": {MM2GameSession.TrafficDensity},");
             sb.AppendLine($"    \"copDensity\": {MM2GameSession.CopDensity},");

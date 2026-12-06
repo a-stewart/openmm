@@ -467,6 +467,7 @@ namespace MM2.Archive
             int aaMode = Mathf.Clamp(MM2GameSession.AntiAliasingMode, 0, 3);
             int hdrBloomMode = Mathf.Clamp(MM2GameSession.HdrBloomMode, 0, 3);
             bool enableHdr = hdrBloomMode > 0;
+            bool enableAtmosphere = MM2GameSession.EnableAtmosphere;
 
             // Global Anisotropic Filtering (Off = 0 cost, 4x, 8x, or 16x for crisp grazing-angle roads & facades)
             switch (anisoMode)
@@ -497,13 +498,13 @@ namespace MM2.Archive
                 ApplyUrpSettingsToAsset(gUrp, enableSsao, shadowQuality, fsrMode, enableHdr);
             }
 
-            SyncPostProcessingVolume(hdrBloomMode);
+            SyncPostProcessingVolume(hdrBloomMode, enableAtmosphere);
 
-            // URP runs FSR 1.0, FXAA/SMAA/TAA, and HDR ACES/Bloom inside PostProcessPass / FinalPost,
-            // which requires UniversalAdditionalCameraData.renderPostProcessing = true on the 3D display camera.
+            // URP runs FSR 1.0, FXAA/SMAA/TAA, HDR ACES/Bloom, and Atmospheric Color Grading/Vignette
+            // inside PostProcessPass / FinalPost, which requires renderPostProcessing = true on 3D display cameras.
             // Keep renderPostProcessing disabled when all post/upscaling/AA options are Off for zero pass overhead,
             // and never enable it on offscreen RenderTexture or UI-only cameras.
-            bool needsPostProcessing = enableFsr || aaMode > 0 || enableHdr;
+            bool needsPostProcessing = enableFsr || aaMode > 0 || enableHdr || enableAtmosphere;
             AntialiasingMode desiredAa = AntialiasingMode.None;
             switch (aaMode)
             {
@@ -559,11 +560,33 @@ namespace MM2.Archive
         private static VolumeProfile globalPostProfile;
         private static Tonemapping globalTonemapping;
         private static Bloom globalBloom;
+        private static ColorAdjustments globalColorAdjustments;
+        private static Vignette globalVignette;
 
-        private static void SyncPostProcessingVolume(int hdrBloomMode)
+        public static void RefreshAtmosphereAndFog()
+        {
+            ApplyUrpPerformanceSettings();
+            if (Instance != null && !string.IsNullOrEmpty(Instance.loadedCityForSpecs))
+            {
+                int combinedIdx = CurrentWeatherIndex + CurrentTimeOfDayIndex * 4;
+                if (combinedIdx >= 0 && combinedIdx < Instance.fogSpecs.Length)
+                {
+                    Instance.ApplyFogSettings(
+                        Instance.fogSpecs[combinedIdx],
+                        CurrentTimeOfDayIndex,
+                        CurrentWeatherIndex,
+                        out _,
+                        out _,
+                        out _
+                    );
+                }
+            }
+        }
+
+        private static void SyncPostProcessingVolume(int hdrBloomMode, bool enableAtmosphere)
         {
             bool enableHdr = hdrBloomMode > 0;
-            if (!enableHdr)
+            if (!enableHdr && !enableAtmosphere)
             {
                 if (globalPostVolume != null)
                 {
@@ -593,37 +616,132 @@ namespace MM2.Archive
                 globalBloom.scatter.overrideState = true;
                 globalBloom.clamp.overrideState = true;
                 globalBloom.highQualityFiltering.overrideState = true;
+
+                globalColorAdjustments = globalPostProfile.Add<ColorAdjustments>(true);
+                globalColorAdjustments.postExposure.overrideState = true;
+                globalColorAdjustments.contrast.overrideState = true;
+                globalColorAdjustments.colorFilter.overrideState = true;
+                globalColorAdjustments.saturation.overrideState = true;
+
+                globalVignette = globalPostProfile.Add<Vignette>(true);
+                globalVignette.color.overrideState = true;
+                globalVignette.intensity.overrideState = true;
+                globalVignette.smoothness.overrideState = true;
             }
 
             globalPostVolume.enabled = true;
             if (globalTonemapping != null)
             {
-                globalTonemapping.active = true;
+                globalTonemapping.active = enableHdr;
                 globalTonemapping.mode.value = TonemappingMode.ACES;
             }
             if (globalBloom != null)
             {
-                globalBloom.active = true;
-                globalBloom.threshold.value = 1.05f;
-                globalBloom.clamp.value = 6.5f;
-                switch (hdrBloomMode)
+                globalBloom.active = enableHdr;
+                if (enableHdr)
                 {
-                    case 1: // Low
-                        globalBloom.intensity.value = 0.28f;
-                        globalBloom.scatter.value = 0.62f;
-                        globalBloom.highQualityFiltering.value = false;
-                        break;
-                    case 2: // Medium
-                        globalBloom.intensity.value = 0.50f;
-                        globalBloom.scatter.value = 0.68f;
-                        globalBloom.highQualityFiltering.value = false;
-                        break;
-                    case 3: // High
-                    default:
-                        globalBloom.intensity.value = 0.80f;
-                        globalBloom.scatter.value = 0.74f;
-                        globalBloom.highQualityFiltering.value = true;
-                        break;
+                    globalBloom.threshold.value = 1.05f;
+                    globalBloom.clamp.value = 6.5f;
+                    switch (hdrBloomMode)
+                    {
+                        case 1: // Low
+                            globalBloom.intensity.value = 0.28f;
+                            globalBloom.scatter.value = 0.62f;
+                            globalBloom.highQualityFiltering.value = false;
+                            break;
+                        case 2: // Medium
+                            globalBloom.intensity.value = 0.50f;
+                            globalBloom.scatter.value = 0.68f;
+                            globalBloom.highQualityFiltering.value = false;
+                            break;
+                        case 3: // High
+                        default:
+                            globalBloom.intensity.value = 0.80f;
+                            globalBloom.scatter.value = 0.74f;
+                            globalBloom.highQualityFiltering.value = true;
+                            break;
+                    }
+                }
+            }
+
+            if (globalColorAdjustments != null)
+            {
+                globalColorAdjustments.active = enableAtmosphere;
+                if (enableAtmosphere)
+                {
+                    int tod = CurrentTimeOfDayIndex;
+                    int weath = CurrentWeatherIndex;
+
+                    float exposure = 0.04f;
+                    float contrast = 7f;
+                    float saturation = 8f;
+                    Color filter = Color.white;
+
+                    switch (tod)
+                    {
+                        case 0: // Morning: warm crisp sunrise
+                            exposure = 0.06f;
+                            contrast = 5f;
+                            saturation = 6f;
+                            filter = new Color(1.03f, 0.99f, 0.94f, 1f);
+                            break;
+                        case 1: // Noon: clear daylight pop
+                            exposure = 0.04f;
+                            contrast = 7f;
+                            saturation = 8f;
+                            filter = new Color(1.00f, 1.00f, 1.01f, 1f);
+                            break;
+                        case 2: // Evening: golden-hour sunset warmth
+                            exposure = 0.05f;
+                            contrast = 8f;
+                            saturation = 10f;
+                            filter = new Color(1.07f, 0.96f, 0.88f, 1f);
+                            break;
+                        case 3: // Night: deep cool midnight cinema
+                            exposure = 0.08f;
+                            contrast = 10f;
+                            saturation = 5f;
+                            filter = new Color(0.92f, 0.96f, 1.06f, 1f);
+                            break;
+                    }
+
+                    if (weath == 1) // Cloudy
+                    {
+                        contrast -= 2f;
+                        saturation -= 4f;
+                        filter *= new Color(0.98f, 0.99f, 1.01f, 1f);
+                    }
+                    else if (weath == 2) // Foggy
+                    {
+                        exposure += 0.04f;
+                        contrast -= 5f;
+                        saturation -= 12f;
+                        filter *= new Color(0.97f, 0.99f, 1.02f, 1f);
+                    }
+                    else if (weath == 3) // Rainy
+                    {
+                        contrast += 4f;
+                        saturation -= 8f;
+                        filter *= new Color(0.95f, 0.98f, 1.04f, 1f);
+                    }
+
+                    globalColorAdjustments.postExposure.value = exposure;
+                    globalColorAdjustments.contrast.value = contrast;
+                    globalColorAdjustments.saturation.value = saturation;
+                    globalColorAdjustments.colorFilter.value = filter;
+                }
+            }
+
+            if (globalVignette != null)
+            {
+                globalVignette.active = enableAtmosphere;
+                if (enableAtmosphere)
+                {
+                    float vig = CurrentTimeOfDayIndex == 3 ? 0.21f : (CurrentTimeOfDayIndex == 2 ? 0.18f : 0.13f);
+                    if (CurrentWeatherIndex >= 2) vig = Mathf.Max(vig, 0.19f);
+                    globalVignette.color.value = new Color(0.02f, 0.03f, 0.05f, 1f);
+                    globalVignette.intensity.value = vig;
+                    globalVignette.smoothness.value = 0.48f;
                 }
             }
         }
@@ -832,7 +950,6 @@ namespace MM2.Archive
         public void ApplyEnvironment(string mapName, int timeOfDayIndex, int weatherIndex, bool showBanner = false)
         {
             MM2ArchiveSystem.EnsureInitialized();
-            ApplyUrpPerformanceSettings();
 
             if (string.IsNullOrEmpty(mapName)) mapName = "sf";
             mapName = mapName.Trim().ToLowerInvariant();
@@ -846,6 +963,8 @@ namespace MM2.Archive
 
             MM2GameSession.TimeOfDay = TimeOfDayNames[timeOfDayIndex];
             MM2GameSession.Weather = WeatherNames[weatherIndex];
+
+            ApplyUrpPerformanceSettings();
 
             if (!string.Equals(loadedCityForSpecs, mapName, StringComparison.OrdinalIgnoreCase))
             {
@@ -1208,6 +1327,25 @@ namespace MM2.Archive
             {
                 activeFogStart = Mathf.Max(300f, fg.FogStart * 1.35f);
                 activeFogEnd = Mathf.Max(850f, fg.FogEnd * 1.65f);
+            }
+
+            if (MM2GameSession.EnableAtmosphere && weathIdx <= 1)
+            {
+                // Opt-in aerial perspective: soften distant horizon transitions with gentle atmospheric depth haze
+                activeFogStart *= 0.78f;
+                activeFogEnd *= 0.88f;
+                if (todIdx == 2) // Evening golden horizon glow
+                {
+                    activeFogColor = Color.Lerp(activeFogColor, new Color(0.76f, 0.54f, 0.42f, 1f), 0.18f);
+                }
+                else if (todIdx == 0) // Morning warm-blue mist
+                {
+                    activeFogColor = Color.Lerp(activeFogColor, new Color(0.66f, 0.70f, 0.78f, 1f), 0.15f);
+                }
+                else if (todIdx == 1) // Noon crisp azure aerial perspective
+                {
+                    activeFogColor = Color.Lerp(activeFogColor, new Color(0.62f, 0.72f, 0.86f, 1f), 0.14f);
+                }
             }
 
             RenderSettings.fog = true;

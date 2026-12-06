@@ -230,6 +230,7 @@ namespace MM2.UI
         public bool EnableEnhancedWater = false;
         public int DynamicVehicleLightsMode = 0; // 0 = Off (Classic), 1 = Player Only, 2 = Player + AI
         public int SurfaceDetailMode = 0; // 0 = Off, 1 = Normals Only, 2 = Normals + Puddles
+        public bool EnableAtmosphere = false;
         public int RoomVisibilityMode = 1; // 0 = Visible CPVS Rooms (MM2 Default), 1 = 2 Hops (Extended), 2 = 3 Hops, 3 = Full Map
         public int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
         public int TrafficSpawnDistance = 48; // Min spawn distance in meters (48 = 1.0x default; scales max/despawn & density proportionally)
@@ -292,6 +293,7 @@ namespace MM2.UI
         public static bool EnableEnhancedWater = false;
         public static int DynamicVehicleLightsMode = 0; // 0 = Off (Classic), 1 = Player Only, 2 = Player + AI
         public static int SurfaceDetailMode = 0; // 0 = Off, 1 = Normals Only, 2 = Normals + Puddles
+        public static bool EnableAtmosphere = false;
         public static int RoomVisibilityMode = 1; // 0 = Visible CPVS Rooms (MM2 Default), 1 = 2 Hops (Extended), 2 = 3 Hops, 3 = Full Map
         public static int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
         public const int DefaultTrafficSpawnDistance = 48;
@@ -411,6 +413,7 @@ namespace MM2.UI
                         EnableEnhancedWater = data.EnableEnhancedWater;
                         DynamicVehicleLightsMode = Mathf.Clamp(data.DynamicVehicleLightsMode, 0, 2);
                         SurfaceDetailMode = Mathf.Clamp(data.SurfaceDetailMode, 0, 2);
+                        EnableAtmosphere = data.EnableAtmosphere;
                         RoomVisibilityMode = Mathf.Clamp(data.RoomVisibilityMode, 0, 3);
                         PhysicsEngine = Mathf.Clamp(data.PhysicsEngine, 0, 1);
                         TrafficSpawnDistance = data.TrafficSpawnDistance > 0
@@ -491,6 +494,7 @@ namespace MM2.UI
                     EnableEnhancedWater = EnableEnhancedWater,
                     DynamicVehicleLightsMode = Mathf.Clamp(DynamicVehicleLightsMode, 0, 2),
                     SurfaceDetailMode = Mathf.Clamp(SurfaceDetailMode, 0, 2),
+                    EnableAtmosphere = EnableAtmosphere,
                     RoomVisibilityMode = Mathf.Clamp(RoomVisibilityMode, 0, 3),
                     PhysicsEngine = Mathf.Clamp(PhysicsEngine, 0, 1),
                     TrafficSpawnDistance = Mathf.Clamp(TrafficSpawnDistance, MinTrafficSpawnDistance, MaxTrafficSpawnDistance),
@@ -2600,6 +2604,7 @@ namespace MM2.UI
         private Image imgDebugCheckboxBox;
         private Image imgSsaoCheckboxBox;
         private Image imgEnhancedWaterCheckboxBox;
+        private Image imgAtmosphereCheckboxBox;
         private Text txtOptionsBottomHelp;
         private Text txtVideoOptionsBottomHelp;
         private Text txtControllerOptionsBottomHelp;
@@ -6684,7 +6689,7 @@ namespace MM2.UI
 
             // 1a. Screen-Space Ambient Occlusion (SSAO) — opt-in, defaults to OFF for high 4K FPS
             GameObject ssaoChkRow = CreateUIObject("Row_ToggleSsao", leftTogglesBox.transform);
-            SetTopLeftRect(ssaoChkRow.GetComponent<RectTransform>(), 24f, 62f, 640f, 52f);
+            SetTopLeftRect(ssaoChkRow.GetComponent<RectTransform>(), 24f, 60f, 640f, 50f);
             Image ssaoRowHit = ssaoChkRow.AddComponent<Image>();
             ssaoRowHit.color = new Color(0f, 0f, 0f, 0f);
 
@@ -6694,8 +6699,8 @@ namespace MM2.UI
                 MM2GameSession.EnableSsao ? spCheckboxCheckedGreen : spCheckboxUnchecked,
                 0f,
                 4f,
-                44f,
-                44f
+                42f,
+                42f
             );
             imgSsaoCheckboxBox.raycastTarget = false;
 
@@ -6704,7 +6709,7 @@ namespace MM2.UI
                 ssaoChkRow.transform,
                 "AMBIENT OCCLUSION (SSAO)",
                 62f,
-                2f,
+                1f,
                 568f,
                 48f,
                 28,
@@ -6722,7 +6727,7 @@ namespace MM2.UI
 
             // 1b. Live 3D UI Background
             GameObject chkRow = CreateUIObject("Row_ToggleLiveUI", leftTogglesBox.transform);
-            SetTopLeftRect(chkRow.GetComponent<RectTransform>(), 24f, 118f, 640f, 52f);
+            SetTopLeftRect(chkRow.GetComponent<RectTransform>(), 24f, 114f, 640f, 50f);
             Image rowHit = chkRow.AddComponent<Image>();
             rowHit.color = new Color(0f, 0f, 0f, 0f);
 
@@ -6732,8 +6737,8 @@ namespace MM2.UI
                 MM2GameSession.EnableLiveMenuBackground ? spCheckboxCheckedGreen : spCheckboxUnchecked,
                 0f,
                 4f,
-                44f,
-                44f
+                42f,
+                42f
             );
             imgLiveUiCheckboxBox.raycastTarget = false;
             imgLiveUiCheckTick = null;
@@ -6744,7 +6749,7 @@ namespace MM2.UI
                 chkRow.transform,
                 "LIVE 3D UI BACKGROUND",
                 62f,
-                2f,
+                1f,
                 568f,
                 48f,
                 28,
@@ -6762,7 +6767,7 @@ namespace MM2.UI
 
             // 1c. Show FPS Counter
             GameObject fpsChkRow = CreateUIObject("Row_ToggleFpsCounter", leftTogglesBox.transform);
-            SetTopLeftRect(fpsChkRow.GetComponent<RectTransform>(), 24f, 174f, 640f, 52f);
+            SetTopLeftRect(fpsChkRow.GetComponent<RectTransform>(), 24f, 168f, 640f, 50f);
             Image fpsRowHit = fpsChkRow.AddComponent<Image>();
             fpsRowHit.color = new Color(0f, 0f, 0f, 0f);
 
@@ -6772,8 +6777,8 @@ namespace MM2.UI
                 MM2GameSession.ShowFpsCounter ? spCheckboxCheckedGreen : spCheckboxUnchecked,
                 0f,
                 4f,
-                44f,
-                44f
+                42f,
+                42f
             );
             imgFpsCheckboxBox.raycastTarget = false;
 
@@ -6782,7 +6787,7 @@ namespace MM2.UI
                 fpsChkRow.transform,
                 "SHOW FPS COUNTER",
                 62f,
-                2f,
+                1f,
                 568f,
                 48f,
                 28,
@@ -6800,7 +6805,7 @@ namespace MM2.UI
 
             // 1d. Enhanced Reflective & Specular Water
             GameObject waterChkRow = CreateUIObject("Row_ToggleEnhancedWater", leftTogglesBox.transform);
-            SetTopLeftRect(waterChkRow.GetComponent<RectTransform>(), 24f, 230f, 640f, 52f);
+            SetTopLeftRect(waterChkRow.GetComponent<RectTransform>(), 24f, 222f, 640f, 50f);
             Image waterRowHit = waterChkRow.AddComponent<Image>();
             waterRowHit.color = new Color(0f, 0f, 0f, 0f);
 
@@ -6810,8 +6815,8 @@ namespace MM2.UI
                 MM2GameSession.EnableEnhancedWater ? spCheckboxCheckedGreen : spCheckboxUnchecked,
                 0f,
                 4f,
-                44f,
-                44f
+                42f,
+                42f
             );
             imgEnhancedWaterCheckboxBox.raycastTarget = false;
 
@@ -6820,7 +6825,7 @@ namespace MM2.UI
                 waterChkRow.transform,
                 "ENHANCED WATER",
                 62f,
-                2f,
+                1f,
                 568f,
                 48f,
                 28,
@@ -6834,6 +6839,44 @@ namespace MM2.UI
             {
                 CloseActiveDropdown();
                 ToggleEnhancedWater();
+            });
+
+            // 1e. Atmospheric Haze, Vignette & Weather Color Grading
+            GameObject atmoChkRow = CreateUIObject("Row_ToggleAtmosphere", leftTogglesBox.transform);
+            SetTopLeftRect(atmoChkRow.GetComponent<RectTransform>(), 24f, 276f, 640f, 50f);
+            Image atmoRowHit = atmoChkRow.AddComponent<Image>();
+            atmoRowHit.color = new Color(0f, 0f, 0f, 0f);
+
+            imgAtmosphereCheckboxBox = CreateSpriteImage(
+                "Box_AtmosphereCheckbox",
+                atmoChkRow.transform,
+                MM2GameSession.EnableAtmosphere ? spCheckboxCheckedGreen : spCheckboxUnchecked,
+                0f,
+                4f,
+                42f,
+                42f
+            );
+            imgAtmosphereCheckboxBox.raycastTarget = false;
+
+            CreateShadowLabel(
+                "Lbl_AtmosphereCheckbox",
+                atmoChkRow.transform,
+                "ATMOSPHERE & GRADING",
+                62f,
+                1f,
+                568f,
+                48f,
+                28,
+                TextAnchor.MiddleLeft,
+                Color.white
+            );
+
+            Button atmoChkBtn = atmoChkRow.AddComponent<Button>();
+            atmoChkBtn.targetGraphic = atmoRowHit;
+            atmoChkBtn.onClick.AddListener(() =>
+            {
+                CloseActiveDropdown();
+                ToggleAtmosphere();
             });
 
             // 2. Mid-Left Scrollable Description Box
@@ -6867,6 +6910,7 @@ namespace MM2.UI
                     "• Enhanced Water: Adds scrolling procedural wave normals, grazing-angle reflections, and sparkling sun glints to bays, rivers, lakes, and horizon water (Off uses classic matte water for zero cost).\n\n" +
                     "• Dynamic Lights: Off (classic headlights), Player Only (brighter wide-pool headlights, rear brake/reverse ground glow, and player siren strobes), or Player + AI (also boosts police pursuit strobes and projects pooled night/storm headlights onto roads from nearby traffic, cops, and opponents).\n\n" +
                     "• Surface Detail: Off (zero cost), Normals Only (procedural asphalt grain on roads and subtle masonry relief on building facades), or Normals + Puddles (adds glossy reflective rain puddles across roads and sidewalks during Rainy weather).\n\n" +
+                    "• Atmosphere & Grading: Adds subtle per-time-of-day and per-weather color grading, soft cinematic vignette, and refined aerial perspective haze (runs in LDR when HDR/Bloom is Off for minimal cost).\n\n" +
                     "• Ambient Occlusion (SSAO): Adds soft contact shading in corners and crevices (off by default for maximum 4K frame rate).\n\n" +
                     "• Live 3D UI Background: Renders a live 3D city flyover behind the menu screens.\n\n" +
                     "• Show FPS Counter: Displays a real-time frame rate counter in the top-right corner during gameplay.";
@@ -8563,6 +8607,17 @@ namespace MM2.UI
                 : "Enhanced water disabled (classic water restored, saved to settings.json).");
         }
 
+        private void ToggleAtmosphere()
+        {
+            MM2GameSession.EnableAtmosphere = !MM2GameSession.EnableAtmosphere;
+            MM2GameSession.SaveSettings();
+            MM2EnvironmentManager.RefreshAtmosphereAndFog();
+            RefreshOptionsUI();
+            SetVideoOptionsStatus(MM2GameSession.EnableAtmosphere
+                ? "Atmosphere, vignette & weather color grading enabled (saved to settings.json)."
+                : "Atmosphere & color grading disabled (saved to settings.json).");
+        }
+
         private void CycleRoomVisibility(int dir)
         {
             SetRoomVisibilityIndex((idxRoomVisibility + dir + roomVisibilityLabels.Length) % roomVisibilityLabels.Length);
@@ -8839,6 +8894,10 @@ namespace MM2.UI
             {
                 imgEnhancedWaterCheckboxBox.sprite = MM2GameSession.EnableEnhancedWater ? spCheckboxCheckedGreen : spCheckboxUnchecked;
             }
+            if (imgAtmosphereCheckboxBox != null)
+            {
+                imgAtmosphereCheckboxBox.sprite = MM2GameSession.EnableAtmosphere ? spCheckboxCheckedGreen : spCheckboxUnchecked;
+            }
 
             if (txtOptionsHubSummary != null)
             {
@@ -8877,7 +8936,8 @@ namespace MM2.UI
                     $"• Anisotropic: {anisoText}   •   AA: {aaText}\n" +
                     $"• Reflections: {reflText}   •   HDR/Bloom: {bloomText}\n" +
                     $"• Dynamic Lights: {dynLightsText}   •   Surfaces: {surfaceText}\n" +
-                    $"• Water: {(MM2GameSession.EnableEnhancedWater ? "Enhanced" : "Classic")}   •   SSAO: {(MM2GameSession.EnableSsao ? "On" : "Off")}   •   Live UI: {(MM2GameSession.EnableLiveMenuBackground ? "On" : "Off")}   •   FPS: {(MM2GameSession.ShowFpsCounter ? "On" : "Off")}\n\n" +
+                    $"• Water: {(MM2GameSession.EnableEnhancedWater ? "Enhanced" : "Classic")}   •   Atmosphere: {(MM2GameSession.EnableAtmosphere ? "On" : "Off")}   •   SSAO: {(MM2GameSession.EnableSsao ? "On" : "Off")}\n" +
+                    $"• Live UI: {(MM2GameSession.EnableLiveMenuBackground ? "On" : "Off")}   •   FPS: {(MM2GameSession.ShowFpsCounter ? "On" : "Off")}\n\n" +
                     $"CONTROLLER OPTIONS\n" +
                     $"• Device: {ctrlText}\n" +
                     $"• Sensitivity: {MM2GameSession.SteeringSensitivity}%   •   Dead Zone: {MM2GameSession.ControllerDeadZone}%\n\n" +
