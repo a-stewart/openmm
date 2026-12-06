@@ -80,6 +80,7 @@ namespace MM2.Archive
             public string BaseTextureName;
             public bool IsRoadOrSidewalk;
             public bool IsGlowOrLamp;
+            public bool IsWater;
             public float BaseSmoothness;
             public bool HasAnimatedSequence;
             public float AnimFps;
@@ -113,6 +114,9 @@ namespace MM2.Archive
 
         private static readonly List<RegisteredMaterialEntry> registeredMaterials = new List<RegisteredMaterialEntry>(512);
         private static readonly List<RegisteredMaterialEntry> animatedMaterials = new List<RegisteredMaterialEntry>(32);
+        private static readonly List<RegisteredMaterialEntry> waterMaterials = new List<RegisteredMaterialEntry>(16);
+        private static Texture2D proceduralWaterNormalMap;
+        private static Material cachedHorizonWaterMaterial;
         private static readonly Dictionary<Material, RegisteredMaterialEntry> registeredByMaterial =
             new Dictionary<Material, RegisteredMaterialEntry>();
         private static readonly Dictionary<string, bool> variantExistsCache =
@@ -183,7 +187,9 @@ namespace MM2.Archive
         {
             registeredMaterials.Clear();
             animatedMaterials.Clear();
+            waterMaterials.Clear();
             registeredByMaterial.Clear();
+            cachedHorizonWaterMaterial = null;
         }
 
         public static void RegisterDynamicMaterial(Material mat, string baseTextureName)
@@ -231,6 +237,8 @@ namespace MM2.Archive
                 cleanBase.IndexOf("lightpost", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 cleanBase.IndexOf("glass_light", StringComparison.OrdinalIgnoreCase) >= 0;
 
+            bool isWater = IsWaterTextureName(cleanBase);
+
             float baseSmooth = mat.HasProperty("_Smoothness") ? mat.GetFloat("_Smoothness") : 0.08f;
 
             bool hasAnim = VariantTextureExists($"{cleanBase}-0002") || VariantTextureExists($"{cleanBase}-0002_ni");
@@ -242,6 +250,7 @@ namespace MM2.Archive
                 BaseTextureName = cleanBase,
                 IsRoadOrSidewalk = isRoadOrSw,
                 IsGlowOrLamp = isGlowOrLamp,
+                IsWater = isWater,
                 BaseSmoothness = baseSmooth,
                 HasAnimatedSequence = hasAnim,
                 AnimFps = animFps
@@ -253,6 +262,23 @@ namespace MM2.Archive
             {
                 animatedMaterials.Add(entry);
             }
+            if (isWater)
+            {
+                waterMaterials.Add(entry);
+            }
+        }
+
+        private static bool IsWaterTextureName(string cleanBase)
+        {
+            if (string.IsNullOrEmpty(cleanBase)) return false;
+            return cleanBase.StartsWith("s_ocean", StringComparison.OrdinalIgnoreCase) ||
+                   cleanBase.StartsWith("s_thames", StringComparison.OrdinalIgnoreCase) ||
+                   cleanBase.StartsWith("s_pond", StringComparison.OrdinalIgnoreCase) ||
+                   cleanBase.StartsWith("s_water", StringComparison.OrdinalIgnoreCase) ||
+                   cleanBase.StartsWith("l3water", StringComparison.OrdinalIgnoreCase) ||
+                   cleanBase.StartsWith("t_water", StringComparison.OrdinalIgnoreCase) ||
+                   cleanBase.Equals("water", StringComparison.OrdinalIgnoreCase) ||
+                   cleanBase.Equals("ocean", StringComparison.OrdinalIgnoreCase);
         }
 
         public static int ParseTimeOfDayIndex(string timeOfDay)
@@ -692,6 +718,12 @@ namespace MM2.Archive
 
             // Cycle animated city & water .movie texture sequences (e.g. s_ocean, s_thames, billboards)
             UpdateAnimatedTextures(Time.time);
+
+            // Scroll procedural wave normals on reflective water materials (zero cost when disabled)
+            if (MM2GameSession.EnableEnhancedWater)
+            {
+                UpdateEnhancedWaterScroll(Time.time);
+            }
 
             // Update rain particle follower and audio crossfade
             UpdateWeatherEffectsAndAudio(dt);
@@ -1675,6 +1707,132 @@ namespace MM2.Archive
             if (wMat.HasProperty("_BaseColor")) wMat.SetColor("_BaseColor", waterTint);
             if (wMat.HasProperty("_Color")) wMat.SetColor("_Color", waterTint);
             if (wMat.HasProperty("_Smoothness")) wMat.SetFloat("_Smoothness", waterSmoothness);
+
+            cachedHorizonWaterMaterial = wMat;
+            ApplyEnhancedWaterToMaterial(wMat, waterSmoothness, todIdx, isHorizonWater: true);
+        }
+
+        private static Texture2D GetOrCreateWaterNormalMap()
+        {
+            if (proceduralWaterNormalMap != null) return proceduralWaterNormalMap;
+
+            const int Size = 128;
+            Texture2D tex = new Texture2D(Size, Size, TextureFormat.RGBA32, mipChain: true, linear: true)
+            {
+                name = "MM2_ProceduralWaterNormal",
+                wrapMode = TextureWrapMode.Repeat,
+                filterMode = FilterMode.Bilinear,
+                anisoLevel = Mathf.Max(1, GetConfiguredAnisoLevel())
+            };
+
+            Color[] pixels = new Color[Size * Size];
+            const float TwoPi = Mathf.PI * 2f;
+
+            for (int y = 0; y < Size; y++)
+            {
+                float v = y / (float)Size;
+                for (int x = 0; x < Size; x++)
+                {
+                    float u = x / (float)Size;
+
+                    // Sum 4 seamless periodic wave octaves (integer frequencies guarantee zero edge seams)
+                    float p1 = TwoPi * (2f * u + 1f * v);
+                    float p2 = TwoPi * (-3f * u + 2f * v + 0.17f);
+                    float p3 = TwoPi * (4f * u - 5f * v + 0.41f);
+                    float p4 = TwoPi * (7f * u + 6f * v + 0.73f);
+
+                    float dhu =
+                        0.28f * Mathf.Cos(p1) * 2f +
+                        0.22f * Mathf.Cos(p2) * (-3f) +
+                        0.13f * Mathf.Cos(p3) * 4f +
+                        0.07f * Mathf.Cos(p4) * 7f;
+                    float dhv =
+                        0.28f * Mathf.Cos(p1) * 1f +
+                        0.22f * Mathf.Cos(p2) * 2f +
+                        0.13f * Mathf.Cos(p3) * (-5f) +
+                        0.07f * Mathf.Cos(p4) * 6f;
+
+                    // Convert height gradient to normalized tangent-space normal
+                    float scale = 0.22f;
+                    Vector3 n = new Vector3(-dhu * scale, -dhv * scale, 1f).normalized;
+                    pixels[y * Size + x] = new Color(n.x * 0.5f + 0.5f, n.y * 0.5f + 0.5f, n.z * 0.5f + 0.5f, 1f);
+                }
+            }
+
+            tex.SetPixels(pixels);
+            tex.Apply(updateMipmaps: true, makeNoLongerReadable: true);
+            proceduralWaterNormalMap = tex;
+            return proceduralWaterNormalMap;
+        }
+
+        private static void ApplyEnhancedWaterToMaterial(Material mat, float fallbackSmoothness, int todIdx, bool isHorizonWater)
+        {
+            if (mat == null) return;
+
+            if (!MM2GameSession.EnableEnhancedWater)
+            {
+                mat.DisableKeyword("_NORMALMAP");
+                if (mat.HasProperty("_BumpMap")) mat.SetTexture("_BumpMap", null);
+                if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", 0f);
+                if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", fallbackSmoothness);
+                if (mat.HasProperty("_BaseMap")) mat.SetTextureOffset("_BaseMap", Vector2.zero);
+                return;
+            }
+
+            Texture2D waveNormal = GetOrCreateWaterNormalMap();
+            mat.EnableKeyword("_NORMALMAP");
+            if (mat.HasProperty("_BumpMap")) mat.SetTexture("_BumpMap", waveNormal);
+            if (mat.HasProperty("_BumpScale")) mat.SetFloat("_BumpScale", isHorizonWater ? 0.55f : 0.65f);
+            if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", 0.14f);
+            if (mat.HasProperty("_Smoothness"))
+            {
+                float smooth = todIdx == 3 ? 0.86f : 0.90f;
+                mat.SetFloat("_Smoothness", smooth);
+            }
+        }
+
+        public static void RefreshEnhancedWaterMaterials()
+        {
+            int todIdx = CurrentTimeOfDayIndex;
+            for (int i = waterMaterials.Count - 1; i >= 0; i--)
+            {
+                RegisteredMaterialEntry e = waterMaterials[i];
+                if (e == null || e.Material == null)
+                {
+                    waterMaterials.RemoveAt(i);
+                    continue;
+                }
+                ApplyEnhancedWaterToMaterial(e.Material, e.BaseSmoothness, todIdx, isHorizonWater: false);
+            }
+
+            if (cachedHorizonWaterMaterial != null)
+            {
+                float fallbackSmooth = todIdx == 3 ? 0.45f : (todIdx == 2 ? 0.40f : 0.25f);
+                ApplyEnhancedWaterToMaterial(cachedHorizonWaterMaterial, fallbackSmooth, todIdx, isHorizonWater: true);
+            }
+        }
+
+        private static void UpdateEnhancedWaterScroll(float now)
+        {
+            Vector2 scrollOffset = new Vector2((now * 0.032f) % 1f, (now * 0.021f) % 1f);
+            for (int i = waterMaterials.Count - 1; i >= 0; i--)
+            {
+                RegisteredMaterialEntry e = waterMaterials[i];
+                if (e == null || e.Material == null)
+                {
+                    waterMaterials.RemoveAt(i);
+                    continue;
+                }
+                if (e.Material.HasProperty("_BaseMap"))
+                {
+                    e.Material.SetTextureOffset("_BaseMap", scrollOffset);
+                }
+            }
+
+            if (cachedHorizonWaterMaterial != null && cachedHorizonWaterMaterial.HasProperty("_BaseMap"))
+            {
+                cachedHorizonWaterMaterial.SetTextureOffset("_BaseMap", scrollOffset);
+            }
         }
 
         // =====================================================================
@@ -1819,7 +1977,11 @@ namespace MM2.Archive
                 }
 
                 // Subtle wet road sheen in Rainy / Foggy weather without washing out asphalt to grey
-                if (mat.HasProperty("_Smoothness"))
+                if (entry.IsWater)
+                {
+                    ApplyEnhancedWaterToMaterial(mat, entry.BaseSmoothness, todIdx, isHorizonWater: false);
+                }
+                else if (mat.HasProperty("_Smoothness"))
                 {
                     if (entry.IsRoadOrSidewalk)
                     {

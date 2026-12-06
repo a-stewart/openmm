@@ -232,6 +232,25 @@ namespace MM2.Editor
                     mat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
                     if (mat.HasProperty("_EmissionColor")) mat.SetColor("_EmissionColor", Color.white);
                 });
+                createdAny |= EnsureMaterialAsset($"{folderPath}/Keep_URP_Lit_Opaque_NormalMap.mat", urpLit, mat =>
+                {
+                    mat.EnableKeyword("_NORMALMAP");
+                    if (mat.HasProperty("_BumpScale")) mat.SetFloat("_BumpScale", 1f);
+                });
+                createdAny |= EnsureMaterialAsset($"{folderPath}/Keep_URP_Lit_Opaque_NormalMap_Emission.mat", urpLit, mat =>
+                {
+                    mat.EnableKeyword("_NORMALMAP");
+                    mat.EnableKeyword("_EMISSION");
+                    mat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
+                    if (mat.HasProperty("_BumpScale")) mat.SetFloat("_BumpScale", 1f);
+                    if (mat.HasProperty("_EmissionColor")) mat.SetColor("_EmissionColor", Color.white);
+                });
+                createdAny |= EnsureMaterialAsset($"{folderPath}/Keep_URP_Lit_Opaque_NormalMap_SpecGloss.mat", urpLit, mat =>
+                {
+                    mat.EnableKeyword("_NORMALMAP");
+                    mat.EnableKeyword("_METALLICSPECGLOSSMAP");
+                    if (mat.HasProperty("_BumpScale")) mat.SetFloat("_BumpScale", 1f);
+                });
                 createdAny |= EnsureMaterialAsset($"{folderPath}/Keep_URP_Lit_AlphaClip.mat", urpLit, mat =>
                 {
                     if (mat.HasProperty("_AlphaClip")) mat.SetFloat("_AlphaClip", 1f);

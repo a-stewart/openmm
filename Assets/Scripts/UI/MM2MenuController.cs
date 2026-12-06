@@ -227,6 +227,7 @@ namespace MM2.UI
         public int AnisotropicMode = 1; // 0 = Off, 1 = 4x (Default), 2 = 8x, 3 = 16x
         public int AntiAliasingMode = 0; // 0 = Off, 1 = FXAA, 2 = SMAA, 3 = TAA
         public int HdrBloomMode = 0; // 0 = Off, 1 = Low, 2 = Medium, 3 = High
+        public bool EnableEnhancedWater = false;
         public int RoomVisibilityMode = 1; // 0 = Visible CPVS Rooms (MM2 Default), 1 = 2 Hops (Extended), 2 = 3 Hops, 3 = Full Map
         public int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
         public int TrafficSpawnDistance = 48; // Min spawn distance in meters (48 = 1.0x default; scales max/despawn & density proportionally)
@@ -286,6 +287,7 @@ namespace MM2.UI
         public static int AnisotropicMode = 1; // 0 = Off, 1 = 4x (Default), 2 = 8x, 3 = 16x
         public static int AntiAliasingMode = 0; // 0 = Off, 1 = FXAA, 2 = SMAA, 3 = TAA
         public static int HdrBloomMode = 0; // 0 = Off, 1 = Low, 2 = Medium, 3 = High
+        public static bool EnableEnhancedWater = false;
         public static int RoomVisibilityMode = 1; // 0 = Visible CPVS Rooms (MM2 Default), 1 = 2 Hops (Extended), 2 = 3 Hops, 3 = Full Map
         public static int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
         public const int DefaultTrafficSpawnDistance = 48;
@@ -402,6 +404,7 @@ namespace MM2.UI
                         AnisotropicMode = Mathf.Clamp(data.AnisotropicMode, 0, 3);
                         AntiAliasingMode = Mathf.Clamp(data.AntiAliasingMode, 0, 3);
                         HdrBloomMode = Mathf.Clamp(data.HdrBloomMode, 0, 3);
+                        EnableEnhancedWater = data.EnableEnhancedWater;
                         RoomVisibilityMode = Mathf.Clamp(data.RoomVisibilityMode, 0, 3);
                         PhysicsEngine = Mathf.Clamp(data.PhysicsEngine, 0, 1);
                         TrafficSpawnDistance = data.TrafficSpawnDistance > 0
@@ -479,6 +482,7 @@ namespace MM2.UI
                     AnisotropicMode = Mathf.Clamp(AnisotropicMode, 0, 3),
                     AntiAliasingMode = Mathf.Clamp(AntiAliasingMode, 0, 3),
                     HdrBloomMode = Mathf.Clamp(HdrBloomMode, 0, 3),
+                    EnableEnhancedWater = EnableEnhancedWater,
                     RoomVisibilityMode = Mathf.Clamp(RoomVisibilityMode, 0, 3),
                     PhysicsEngine = Mathf.Clamp(PhysicsEngine, 0, 1),
                     TrafficSpawnDistance = Mathf.Clamp(TrafficSpawnDistance, MinTrafficSpawnDistance, MaxTrafficSpawnDistance),
@@ -2585,6 +2589,7 @@ namespace MM2.UI
         private Image imgFpsCheckboxBox;
         private Image imgDebugCheckboxBox;
         private Image imgSsaoCheckboxBox;
+        private Image imgEnhancedWaterCheckboxBox;
         private Text txtOptionsBottomHelp;
         private Text txtVideoOptionsBottomHelp;
         private Text txtControllerOptionsBottomHelp;
@@ -6779,6 +6784,44 @@ namespace MM2.UI
                 ToggleFpsCounter();
             });
 
+            // 1d. Enhanced Reflective & Specular Water
+            GameObject waterChkRow = CreateUIObject("Row_ToggleEnhancedWater", leftTogglesBox.transform);
+            SetTopLeftRect(waterChkRow.GetComponent<RectTransform>(), 24f, 230f, 640f, 52f);
+            Image waterRowHit = waterChkRow.AddComponent<Image>();
+            waterRowHit.color = new Color(0f, 0f, 0f, 0f);
+
+            imgEnhancedWaterCheckboxBox = CreateSpriteImage(
+                "Box_EnhancedWaterCheckbox",
+                waterChkRow.transform,
+                MM2GameSession.EnableEnhancedWater ? spCheckboxCheckedGreen : spCheckboxUnchecked,
+                0f,
+                4f,
+                44f,
+                44f
+            );
+            imgEnhancedWaterCheckboxBox.raycastTarget = false;
+
+            CreateShadowLabel(
+                "Lbl_EnhancedWaterCheckbox",
+                waterChkRow.transform,
+                "ENHANCED WATER",
+                62f,
+                2f,
+                568f,
+                48f,
+                28,
+                TextAnchor.MiddleLeft,
+                Color.white
+            );
+
+            Button waterChkBtn = waterChkRow.AddComponent<Button>();
+            waterChkBtn.targetGraphic = waterRowHit;
+            waterChkBtn.onClick.AddListener(() =>
+            {
+                CloseActiveDropdown();
+                ToggleEnhancedWater();
+            });
+
             // 2. Mid-Left Scrollable Description Box
             float infoBoxW = 688f;
             float infoBoxH = 348f;
@@ -6807,6 +6850,7 @@ namespace MM2.UI
                     "• Anti-Aliasing: Smooths jagged edges and shimmering on thin poles, bridge cables, and distant windows (Off, FXAA, SMAA, or TAA).\n\n" +
                     "• Vehicle Reflections: Off (zero cost), Static Sky (clearcoat shine with sky-horizon cubemap), or Real-Time (time-sliced live reflection probe on your car reflecting real buildings, sky, and lights).\n\n" +
                     "• HDR & Bloom: Enables HDR rendering with ACES Filmic tonemapping and selective bloom on headlights, brake lights, sirens, neon billboards, and night windows (Off keeps LDR rendering for lowest bandwidth).\n\n" +
+                    "• Enhanced Water: Adds scrolling procedural wave normals, grazing-angle reflections, and sparkling sun glints to bays, rivers, lakes, and horizon water (Off uses classic matte water for zero cost).\n\n" +
                     "• Ambient Occlusion (SSAO): Adds soft contact shading in corners and crevices (off by default for maximum 4K frame rate).\n\n" +
                     "• Live 3D UI Background: Renders a live 3D city flyover behind the menu screens.\n\n" +
                     "• Show FPS Counter: Displays a real-time frame rate counter in the top-right corner during gameplay.";
@@ -8456,6 +8500,17 @@ namespace MM2.UI
                 : "Ambient Occlusion (SSAO) disabled for higher frame rate (saved to settings.json).");
         }
 
+        private void ToggleEnhancedWater()
+        {
+            MM2GameSession.EnableEnhancedWater = !MM2GameSession.EnableEnhancedWater;
+            MM2GameSession.SaveSettings();
+            MM2EnvironmentManager.RefreshEnhancedWaterMaterials();
+            RefreshOptionsUI();
+            SetVideoOptionsStatus(MM2GameSession.EnableEnhancedWater
+                ? "Enhanced reflective water enabled (saved to settings.json)."
+                : "Enhanced water disabled (classic water restored, saved to settings.json).");
+        }
+
         private void CycleRoomVisibility(int dir)
         {
             SetRoomVisibilityIndex((idxRoomVisibility + dir + roomVisibilityLabels.Length) % roomVisibilityLabels.Length);
@@ -8686,6 +8741,10 @@ namespace MM2.UI
             {
                 imgSsaoCheckboxBox.sprite = MM2GameSession.EnableSsao ? spCheckboxCheckedGreen : spCheckboxUnchecked;
             }
+            if (imgEnhancedWaterCheckboxBox != null)
+            {
+                imgEnhancedWaterCheckboxBox.sprite = MM2GameSession.EnableEnhancedWater ? spCheckboxCheckedGreen : spCheckboxUnchecked;
+            }
 
             if (txtOptionsHubSummary != null)
             {
@@ -8721,7 +8780,7 @@ namespace MM2.UI
                     $"• Shadows: {shadowText}   •   Upscaling: {fsrText}\n" +
                     $"• Anisotropic: {anisoText}   •   AA: {aaText}\n" +
                     $"• Reflections: {reflText}   •   HDR/Bloom: {bloomText}\n" +
-                    $"• SSAO: {(MM2GameSession.EnableSsao ? "On" : "Off")}   •   Live UI: {(MM2GameSession.EnableLiveMenuBackground ? "On" : "Off")}   •   FPS: {(MM2GameSession.ShowFpsCounter ? "On" : "Off")}\n\n" +
+                    $"• Water: {(MM2GameSession.EnableEnhancedWater ? "Enhanced" : "Classic")}   •   SSAO: {(MM2GameSession.EnableSsao ? "On" : "Off")}   •   Live UI: {(MM2GameSession.EnableLiveMenuBackground ? "On" : "Off")}   •   FPS: {(MM2GameSession.ShowFpsCounter ? "On" : "Off")}\n\n" +
                     $"CONTROLLER OPTIONS\n" +
                     $"• Device: {ctrlText}\n" +
                     $"• Sensitivity: {MM2GameSession.SteeringSensitivity}%   •   Dead Zone: {MM2GameSession.ControllerDeadZone}%\n\n" +
