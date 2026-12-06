@@ -3344,6 +3344,15 @@ namespace MM2.Archive
             CollectMm1CullMeshes(MM2ArchiveSystem.GetBmsFilesInDirectory($"{spec.MapName}city"));
             CollectMm1CullMeshes(MM2ArchiveSystem.GetBmsFilesInDirectory($"{spec.MapName}lm"));
 
+            // Parse MM1 portal graph (city/<map>.ptl) and cell metadata (city/<map>.cells) so orphaned,
+            // portal-unreachable cells (e.g. Chicago rooms 201, 203..208 replaced by underground garage cull05)
+            // are skipped and only genuine subterranean tunnel cells participate in dynamic tunnel culling.
+            ParseMm1PortalGraph(
+                $"city/{spec.MapName}.ptl",
+                out HashSet<int> portalCells,
+                out Dictionary<int, HashSet<int>> portalAdjacency);
+            Dictionary<int, int> mm1CellTypes = ParseMm1CellTypes($"city/{spec.MapName}.cells");
+
             const int GridN = 4;
             var chunks = new RuntimeDistrictChunk[GridN, GridN];
             for (int gx = 0; gx < GridN; gx++)
@@ -3353,13 +3362,14 @@ namespace MM2.Archive
                     chunks[gx, gz] = new RuntimeDistrictChunk();
                 }
             }
-            var tunnelSurfaceOverlapChunk = new RuntimeDistrictChunk();
 
             float minX = -1600f, maxX = 1600f, minZ = -1600f, maxZ = 1600f;
             float minVertY = 0f;
 
-            var parsedCells = new List<(string path, string cellKey, Vector3 center, Bounds bounds, List<MM2RuntimePkgLoader.PkgShaderEntry> mats, List<MM2RuntimePkgLoader.PkgSection> secs)>(cityBmsPaths.Count);
-            var tunnelCellKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var parsedCells = new List<(string path, string cellKey, int cellId, Vector3 center, Bounds bounds, bool hasTunTop, List<MM2RuntimePkgLoader.PkgShaderEntry> mats, List<MM2RuntimePkgLoader.PkgSection> secs)>(cityBmsPaths.Count);
+            var cellBoundsByKey = new Dictionary<string, Bounds>(StringComparer.OrdinalIgnoreCase);
+            var cellHasTunTopByKey = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var cellIdByKey = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
             if (cityBmsPaths.Count > 0)
             {
@@ -3370,6 +3380,12 @@ namespace MM2.Archive
                 for (int f = 0; f < cityBmsPaths.Count; f++)
                 {
                     string bmsPath = cityBmsPaths[f];
+                    bool hasCellId = TryParseMm1CullCellId(bmsPath, out int cellId);
+                    if (hasCellId && portalCells.Count > 0 && !portalCells.Contains(cellId))
+                    {
+                        continue;
+                    }
+
                     byte[] bytes = MM2ArchiveSystem.ReadFileBytes(bmsPath);
                     if (!MM2RuntimePkgLoader.TryParseBmsMesh(
                             bytes,
@@ -3381,6 +3397,7 @@ namespace MM2.Archive
                     }
 
                     string cellKey = GetMm1CellKey(bmsPath);
+                    bool hasTunTop = false;
                     if (mats != null)
                     {
                         for (int m = 0; m < mats.Count; m++)
@@ -3389,7 +3406,8 @@ namespace MM2.Archive
                             if (!string.IsNullOrEmpty(tex) &&
                                 tex.IndexOf("tun_top", StringComparison.OrdinalIgnoreCase) >= 0)
                             {
-                                tunnelCellKeys.Add(cellKey);
+                                hasTunTop = true;
+                                cellHasTunTopByKey.Add(cellKey);
                                 break;
                             }
                         }
@@ -3432,7 +3450,19 @@ namespace MM2.Archive
                     {
                         var cellBounds = new Bounds();
                         cellBounds.SetMinMax(new Vector3(cMinX, cMinY, cMinZ), new Vector3(cMaxX, cMaxY, cMaxZ));
-                        parsedCells.Add((bmsPath, cellKey, new Vector3(sumX / vTotal, 0f, sumZ / vTotal), cellBounds, mats, secs));
+                        int resolvedCid = hasCellId ? cellId : -1;
+                        parsedCells.Add((bmsPath, cellKey, resolvedCid, new Vector3(sumX / vTotal, 0f, sumZ / vTotal), cellBounds, hasTunTop, mats, secs));
+                        if (hasCellId) cellIdByKey[cellKey] = cellId;
+                        if (cellBoundsByKey.TryGetValue(cellKey, out Bounds mergedBounds))
+                        {
+                            mergedBounds.Encapsulate(cellBounds.min);
+                            mergedBounds.Encapsulate(cellBounds.max);
+                            cellBoundsByKey[cellKey] = mergedBounds;
+                        }
+                        else
+                        {
+                            cellBoundsByKey[cellKey] = cellBounds;
+                        }
                     }
                 }
 
@@ -3443,7 +3473,48 @@ namespace MM2.Archive
                 minZ -= 1f; maxZ += 1f;
             }
 
-            Mm1TunnelVolumeData tunnelVolume = BuildMm1TunnelVolumeData(parsedCells, tunnelCellKeys);
+            // Identify true subterranean tunnel cells (excluding surface landmarks that happen to use t_tun_top).
+            var tunnelCellKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var tunnelCellIds = new HashSet<int>();
+            foreach (var kvp in cellBoundsByKey)
+            {
+                string key = kvp.Key;
+                Bounds cb = kvp.Value;
+                bool hasCid = cellIdByKey.TryGetValue(key, out int cid);
+                bool isTunnel = false;
+                if (mm1CellTypes.Count > 0 && hasCid && mm1CellTypes.TryGetValue(cid, out int cType))
+                {
+                    if (cType == 3)
+                    {
+                        isTunnel = true;
+                    }
+                    else if (cType == 1 && cellHasTunTopByKey.Contains(key) && cb.min.y < -1.0f)
+                    {
+                        // Subterranean covered landmarks such as Chicago's underground parking garage (cull05)
+                        isTunnel = true;
+                    }
+                }
+                else if (cellHasTunTopByKey.Contains(key) && cb.min.y < -0.1f)
+                {
+                    isTunnel = true;
+                }
+
+                if (isTunnel)
+                {
+                    tunnelCellKeys.Add(key);
+                    if (hasCid) tunnelCellIds.Add(cid);
+                }
+            }
+
+            Mm1TunnelVolumeData tunnelVolume = BuildMm1TunnelVolumeData(parsedCells, tunnelCellKeys, tunnelCellIds, portalAdjacency);
+            int tunnelZoneCount = tunnelVolume != null ? tunnelVolume.ZoneCount : 0;
+            RuntimeDistrictChunk[] tunnelZoneOverlapChunks = tunnelZoneCount > 0
+                ? new RuntimeDistrictChunk[tunnelZoneCount]
+                : null;
+            for (int z = 0; z < tunnelZoneCount; z++)
+            {
+                tunnelZoneOverlapChunks[z] = new RuntimeDistrictChunk();
+            }
 
             RuntimeDistrictChunk GetChunk(float ux, float uz)
             {
@@ -3452,8 +3523,8 @@ namespace MM2.Archive
                 return chunks[gx, gz];
             }
 
-            // 1. Append all cell and landmark .bms meshes to district chunks (routing surface triangles that
-            // cross over or slice through sloped underground tunnels into tunnelSurfaceOverlapChunk)
+            // 1. Append all cell and landmark .bms meshes to district chunks (routing only triangles that
+            // strictly intrude into a subterranean tunnel's interior airspace into that tunnel zone's overlap chunk)
             for (int c = 0; c < parsedCells.Count; c++)
             {
                 var cell = parsedCells[c];
@@ -3461,12 +3532,13 @@ namespace MM2.Archive
                 bool isTunnelCell = tunnelCellKeys.Contains(cell.cellKey);
                 bool nearTunnel = !isTunnelCell &&
                                   tunnelVolume != null &&
-                                  tunnelVolume.IntersectsAnyTunnelBounds(cell.bounds, 5.0f, 3.0f);
+                                  tunnelZoneOverlapChunks != null &&
+                                  tunnelVolume.IntersectsAnyTunnelBounds(cell.bounds, 1.0f, 1.0f);
 
-                Func<Vector3, Vector3, Vector3, bool> routeToOverlap = null;
+                Func<Vector3, Vector3, Vector3, int> routeToOverlapZone = null;
                 if (nearTunnel)
                 {
-                    routeToOverlap = (u0, u1, u2) => tunnelVolume.ShouldRouteSurfaceBmsTriangleToOverlap(u0, u1, u2, cell.bounds);
+                    routeToOverlapZone = tunnelVolume.FindIntrudingZoneForSurfaceBmsTriangle;
                 }
 
                 AppendBmsSectionsToChunk(
@@ -3478,12 +3550,12 @@ namespace MM2.Archive
                     ya: Vector3.up,
                     za: Vector3.forward,
                     orig: Vector3.zero,
-                    overlapChunk: nearTunnel ? tunnelSurfaceOverlapChunk : null,
-                    shouldRouteTriangleToOverlap: routeToOverlap);
+                    overlapChunksByZone: nearTunnel ? tunnelZoneOverlapChunks : null,
+                    getOverlapZoneForTriangle: routeToOverlapZone);
             }
 
             // 2. Expand city/<mapName>.fcd (3D building facades, roofs, side walls, tunnels, freeway walls)
-            ExpandMm1FcdFile($"city/{spec.MapName}.fcd", GetChunk, tunnelVolume, tunnelSurfaceOverlapChunk);
+            ExpandMm1FcdFile($"city/{spec.MapName}.fcd", GetChunk, portalCells, tunnelVolume, tunnelZoneOverlapChunks);
 
             // 3. Expand city/<mapName>.bng (breakable props, traffic lights, streetlamps, trees, storefront windows)
             GameObject bangersRoot = new GameObject($"{spec.MapName}_Bangers");
@@ -3535,21 +3607,35 @@ namespace MM2.Archive
                 }
             }
 
-            if (tunnelVolume != null &&
-                (tunnelSurfaceOverlapChunk.VisualByTexture.Count > 0 || tunnelSurfaceOverlapChunk.ColTriangles.Count > 0))
+            if (tunnelVolume != null && tunnelZoneOverlapChunks != null)
             {
-                InstantiateDistrictChunkGameObject(
-                    tunnelSurfaceOverlapChunk,
-                    $"{spec.MapName}_TunnelSurfaceOverlap",
-                    cityRoot.transform,
-                    GetCityMaterial,
-                    out MeshRenderer overlapRenderer,
-                    out MeshCollider overlapCollider);
+                var activeZoneBindings = new List<(int zoneIndex, MeshRenderer renderer, MeshCollider collider)>(tunnelZoneCount);
+                for (int z = 0; z < tunnelZoneCount; z++)
+                {
+                    RuntimeDistrictChunk zChunk = tunnelZoneOverlapChunks[z];
+                    if (zChunk == null || (zChunk.VisualByTexture.Count == 0 && zChunk.ColTriangles.Count == 0))
+                    {
+                        continue;
+                    }
 
-                if (overlapRenderer != null || overlapCollider != null)
+                    InstantiateDistrictChunkGameObject(
+                        zChunk,
+                        $"{spec.MapName}_TunnelSurfaceOverlap_Z{z}",
+                        cityRoot.transform,
+                        GetCityMaterial,
+                        out MeshRenderer overlapRenderer,
+                        out MeshCollider overlapCollider);
+
+                    if (overlapRenderer != null || overlapCollider != null)
+                    {
+                        activeZoneBindings.Add((z, overlapRenderer, overlapCollider));
+                    }
+                }
+
+                if (activeZoneBindings.Count > 0)
                 {
                     var portalCtrl = cityRoot.AddComponent<MM2Mm1TunnelPortalController>();
-                    portalCtrl.Initialize(tunnelVolume, overlapRenderer, overlapCollider);
+                    portalCtrl.Initialize(tunnelVolume, activeZoneBindings);
                 }
             }
 
@@ -3654,9 +3740,101 @@ namespace MM2.Archive
             return p;
         }
 
+        private static bool TryParseMm1CullCellId(string bmsPath, out int cellId)
+        {
+            cellId = -1;
+            if (string.IsNullOrEmpty(bmsPath)) return false;
+            string p = bmsPath.Replace('\\', '/');
+            int idx = p.LastIndexOf("/cull", StringComparison.OrdinalIgnoreCase);
+            int start = idx >= 0 ? idx + 5 : (p.StartsWith("cull", StringComparison.OrdinalIgnoreCase) ? 4 : -1);
+            if (start < 0 || start >= p.Length) return false;
+
+            int end = start;
+            while (end < p.Length && p[end] >= '0' && p[end] <= '9') end++;
+            if (end <= start) return false;
+
+            return int.TryParse(p.Substring(start, end - start), NumberStyles.Integer, CultureInfo.InvariantCulture, out cellId);
+        }
+
+        private static void ParseMm1PortalGraph(
+            string virtualPath,
+            out HashSet<int> portalCells,
+            out Dictionary<int, HashSet<int>> adjacency)
+        {
+            portalCells = new HashSet<int>();
+            adjacency = new Dictionary<int, HashSet<int>>();
+
+            byte[] data = MM2ArchiveSystem.ReadFileBytes(virtualPath);
+            if (data == null || data.Length < 8) return;
+
+            uint numPortals = BitConverter.ToUInt32(data, 4);
+            if (numPortals == 0 || numPortals > 200000) return;
+
+            var parsedCells = new HashSet<int>();
+            var parsedAdj = new Dictionary<int, HashSet<int>>();
+            int pos = 8;
+
+            for (uint i = 0; i < numPortals; i++)
+            {
+                if (pos + 12 > data.Length) return;
+                byte numVerts = data[pos + 1];
+                ushort c1 = BitConverter.ToUInt16(data, pos + 4);
+                ushort c2 = BitConverter.ToUInt16(data, pos + 6);
+                if (numVerts < 2 || numVerts > 64) return;
+
+                int nextPos = pos + 12 + numVerts * 12;
+                if (nextPos > data.Length) return;
+                pos = nextPos;
+
+                parsedCells.Add(c1);
+                parsedCells.Add(c2);
+                if (!parsedAdj.TryGetValue(c1, out HashSet<int> n1))
+                {
+                    n1 = new HashSet<int>();
+                    parsedAdj[c1] = n1;
+                }
+                n1.Add(c2);
+
+                if (!parsedAdj.TryGetValue(c2, out HashSet<int> n2))
+                {
+                    n2 = new HashSet<int>();
+                    parsedAdj[c2] = n2;
+                }
+                n2.Add(c1);
+            }
+
+            if (pos == data.Length && parsedCells.Count > 0)
+            {
+                portalCells = parsedCells;
+                adjacency = parsedAdj;
+            }
+        }
+
+        private static Dictionary<int, int> ParseMm1CellTypes(string virtualPath)
+        {
+            var result = new Dictionary<int, int>(1024);
+            string text = MM2ArchiveSystem.ReadFileText(virtualPath);
+            if (string.IsNullOrEmpty(text)) return result;
+
+            string[] lines = text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 2; i < lines.Length; i++)
+            {
+                string[] cols = lines[i].Split(',');
+                if (cols.Length < 3) continue;
+                if (int.TryParse(cols[0].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int cellId) &&
+                    int.TryParse(cols[2].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int cellType))
+                {
+                    result[cellId] = cellType;
+                }
+            }
+            return result;
+        }
+
         private static Mm1TunnelVolumeData BuildMm1TunnelVolumeData(
-            List<(string path, string cellKey, Vector3 center, Bounds bounds, List<MM2RuntimePkgLoader.PkgShaderEntry> mats, List<MM2RuntimePkgLoader.PkgSection> secs)> parsedCells,
-            HashSet<string> tunnelCellKeys
+            List<(string path, string cellKey, int cellId, Vector3 center, Bounds bounds, bool hasTunTop, List<MM2RuntimePkgLoader.PkgShaderEntry> mats, List<MM2RuntimePkgLoader.PkgSection> secs)> parsedCells,
+            HashSet<string> tunnelCellKeys,
+            HashSet<int> tunnelCellIds,
+            Dictionary<int, HashSet<int>> portalAdjacency
         )
         {
             if (parsedCells == null || tunnelCellKeys == null || tunnelCellKeys.Count == 0)
@@ -3664,36 +3842,58 @@ namespace MM2.Archive
                 return null;
             }
 
-            var volume = new Mm1TunnelVolumeData();
-            var tunnelBoundsByKey = new Dictionary<string, Bounds>(StringComparer.OrdinalIgnoreCase);
-            var tunnelVertexHash = new HashSet<long>();
+            // Partition connected tunnel cells into independent Tunnel Zones using the .ptl portal graph
+            // so entering or approaching one tunnel never toggles overlap geometry belonging to another tunnel.
+            var cellIdToZone = new Dictionary<int, int>();
+            int zoneCount = 0;
 
-            static long PackVertexQuantized(Vector3 u, float invStep)
+            if (tunnelCellIds != null && tunnelCellIds.Count > 0 && portalAdjacency != null && portalAdjacency.Count > 0)
             {
-                long qx = (long)Mathf.RoundToInt(u.x * invStep);
-                long qy = (long)Mathf.RoundToInt(u.y * invStep);
-                long qz = (long)Mathf.RoundToInt(u.z * invStep);
-                return ((qx & 0x1FFFFFL) << 42) | ((qy & 0x1FFFFFL) << 21) | (qz & 0x1FFFFFL);
+                var sortedIds = new List<int>(tunnelCellIds);
+                sortedIds.Sort();
+                var queue = new Queue<int>();
+
+                for (int i = 0; i < sortedIds.Count; i++)
+                {
+                    int startId = sortedIds[i];
+                    if (cellIdToZone.ContainsKey(startId)) continue;
+
+                    int zIdx = zoneCount++;
+                    cellIdToZone[startId] = zIdx;
+                    queue.Enqueue(startId);
+
+                    while (queue.Count > 0)
+                    {
+                        int cur = queue.Dequeue();
+                        if (!portalAdjacency.TryGetValue(cur, out HashSet<int> nbrs)) continue;
+                        foreach (int nb in nbrs)
+                        {
+                            if (tunnelCellIds.Contains(nb) && !cellIdToZone.ContainsKey(nb))
+                            {
+                                cellIdToZone[nb] = zIdx;
+                                queue.Enqueue(nb);
+                            }
+                        }
+                    }
+                }
             }
+
+            if (zoneCount == 0)
+            {
+                zoneCount = 1;
+            }
+
+            var volume = new Mm1TunnelVolumeData(zoneCount);
 
             for (int c = 0; c < parsedCells.Count; c++)
             {
                 var cell = parsedCells[c];
                 if (!tunnelCellKeys.Contains(cell.cellKey)) continue;
 
-                if (tunnelBoundsByKey.TryGetValue(cell.cellKey, out Bounds existing))
-                {
-                    existing.Encapsulate(cell.bounds.min);
-                    existing.Encapsulate(cell.bounds.max);
-                    tunnelBoundsByKey[cell.cellKey] = existing;
-                }
-                else
-                {
-                    tunnelBoundsByKey[cell.cellKey] = cell.bounds;
-                }
+                int zIdx = (cell.cellId >= 0 && cellIdToZone.TryGetValue(cell.cellId, out int mappedZ)) ? mappedZ : 0;
+                volume.AddTunnelCellBounds(zIdx, cell.bounds);
 
-                bool isRoadMesh = cell.path.EndsWith("_h.bms", StringComparison.OrdinalIgnoreCase) ||
-                                  cell.path.EndsWith("_h2.bms", StringComparison.OrdinalIgnoreCase);
+                bool isCeilingMeshFile = cell.path.EndsWith("_a2.bms", StringComparison.OrdinalIgnoreCase);
 
                 for (int s = 0; s < cell.secs.Count; s++)
                 {
@@ -3702,20 +3902,13 @@ namespace MM2.Archive
                     string tName = (cell.mats != null && shIdx >= 0 && shIdx < cell.mats.Count)
                         ? CleanTexName(cell.mats[shIdx].TextureName)
                         : string.Empty;
-                    bool isWaterTex = IsWaterSurfaceTexture(tName);
-                    if (isWaterTex) continue;
+                    if (IsWaterSurfaceTexture(tName)) continue;
+
+                    bool isCeilingSection = isCeilingMeshFile ||
+                                            (!string.IsNullOrEmpty(tName) && tName.IndexOf("tun_top", StringComparison.OrdinalIgnoreCase) >= 0);
 
                     var pos = sec.Positions;
                     var tris = sec.Triangles;
-                    if (isRoadMesh)
-                    {
-                        for (int i = 0; i < pos.Count; i++)
-                        {
-                            Vector3 u = new Vector3(-pos[i].x, pos[i].y, pos[i].z);
-                            tunnelVertexHash.Add(PackVertexQuantized(u, 2.0f));
-                        }
-                    }
-
                     for (int i = 0; i + 2 < tris.Count; i += 3)
                     {
                         Vector3 p0 = pos[tris[i + 2]];
@@ -3724,43 +3917,12 @@ namespace MM2.Archive
                         Vector3 u0 = new Vector3(-p0.x, p0.y, p0.z);
                         Vector3 u1 = new Vector3(-p1.x, p1.y, p1.z);
                         Vector3 u2 = new Vector3(-p2.x, p2.y, p2.z);
-                        volume.RasterizeTunnelTriangle(u0, u1, u2);
+                        volume.RasterizeTunnelTriangle(zIdx, u0, u1, u2, isCeilingSection);
                     }
                 }
             }
 
-            foreach (var kvp in tunnelBoundsByKey)
-            {
-                volume.AddTunnelCellBounds(kvp.Value);
-            }
-
-            // Record shared 3D portal entrance vertices where a non-tunnel _h/_h2 road cell connects to a tunnel cell
-            for (int c = 0; c < parsedCells.Count; c++)
-            {
-                var cell = parsedCells[c];
-                if (tunnelCellKeys.Contains(cell.cellKey)) continue;
-                if (!cell.path.EndsWith("_h.bms", StringComparison.OrdinalIgnoreCase) &&
-                    !cell.path.EndsWith("_h2.bms", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-                if (!volume.IntersectsAnyTunnelBounds(cell.bounds, 2.0f, 2.0f)) continue;
-
-                for (int s = 0; s < cell.secs.Count; s++)
-                {
-                    var pos = cell.secs[s].Positions;
-                    for (int i = 0; i < pos.Count; i++)
-                    {
-                        Vector3 u = new Vector3(-pos[i].x, pos[i].y, pos[i].z);
-                        if (tunnelVertexHash.Contains(PackVertexQuantized(u, 2.0f)))
-                        {
-                            volume.AddPortalVertex(u);
-                        }
-                    }
-                }
-            }
-
-            volume.FinalizeGrid();
+            volume.FinalizeZones();
             return volume;
         }
 
@@ -3773,13 +3935,15 @@ namespace MM2.Archive
             Vector3 ya,
             Vector3 za,
             Vector3 orig,
-            RuntimeDistrictChunk overlapChunk = null,
-            Func<Vector3, Vector3, Vector3, bool> shouldRouteTriangleToOverlap = null
+            RuntimeDistrictChunk[] overlapChunksByZone = null,
+            Func<Vector3, Vector3, Vector3, int> getOverlapZoneForTriangle = null
         )
         {
             if (chunk == null || sections == null) return;
 
-            bool canSplitToOverlap = overlapChunk != null && shouldRouteTriangleToOverlap != null;
+            bool canSplitToOverlap = overlapChunksByZone != null &&
+                                     overlapChunksByZone.Length > 0 &&
+                                     getOverlapZoneForTriangle != null;
 
             for (int s = 0; s < sections.Count; s++)
             {
@@ -3942,8 +4106,10 @@ namespace MM2.Archive
                     Vector3 u1 = uPositions[i1];
                     Vector3 u2 = uPositions[i2];
 
-                    bool toOverlap = shouldRouteTriangleToOverlap(u0, u1, u2);
-                    RuntimeDistrictChunk dstChunk = toOverlap ? overlapChunk : chunk;
+                    int overlapZone = getOverlapZoneForTriangle(u0, u1, u2);
+                    RuntimeDistrictChunk dstChunk = (overlapZone >= 0 && overlapZone < overlapChunksByZone.Length)
+                        ? overlapChunksByZone[overlapZone]
+                        : chunk;
 
                     if (!dstChunk.VisualByTexture.TryGetValue(bucketKey, out RuntimeSubmeshBucket dstBucket))
                     {
@@ -3982,8 +4148,9 @@ namespace MM2.Archive
         private static void ExpandMm1FcdFile(
             string virtualPath,
             Func<float, float, RuntimeDistrictChunk> getChunk,
+            HashSet<int> portalCells = null,
             Mm1TunnelVolumeData tunnelVolume = null,
-            RuntimeDistrictChunk tunnelSurfaceOverlapChunk = null
+            RuntimeDistrictChunk[] tunnelZoneOverlapChunks = null
         )
         {
             byte[] data = MM2ArchiveSystem.ReadFileBytes(virtualPath);
@@ -4014,6 +4181,7 @@ namespace MM2.Archive
                 pos = end + 1;
 
                 if (room == 0 || string.IsNullOrEmpty(name)) continue;
+                if (portalCells != null && portalCells.Count > 0 && !portalCells.Contains(room)) continue;
 
                 MM2RuntimePkgLoader.ParsedPkg tmpl = MM2RuntimePkgLoader.LoadPkg(name);
                 if (tmpl == null) continue;
@@ -4045,12 +4213,12 @@ namespace MM2.Archive
 
                 bool isTunnelTemplate = name.StartsWith("tunnel", StringComparison.OrdinalIgnoreCase) ||
                                         name.StartsWith("freewaywall", StringComparison.OrdinalIgnoreCase);
-                Func<Vector3, Vector3, Vector3, bool> fcdRouteToOverlap = null;
-                RuntimeDistrictChunk fcdOverlapChunk = null;
-                if (!isTunnelTemplate && tunnelVolume != null && tunnelSurfaceOverlapChunk != null)
+                Func<Vector3, Vector3, Vector3, int> fcdRouteToOverlap = null;
+                RuntimeDistrictChunk[] fcdOverlapChunks = null;
+                if (!isTunnelTemplate && tunnelVolume != null && tunnelZoneOverlapChunks != null && tunnelZoneOverlapChunks.Length > 0)
                 {
-                    fcdOverlapChunk = tunnelSurfaceOverlapChunk;
-                    fcdRouteToOverlap = tunnelVolume.ShouldRouteBuildingTriangleToOverlap;
+                    fcdOverlapChunks = tunnelZoneOverlapChunks;
+                    fcdRouteToOverlap = tunnelVolume.FindIntrudingZoneForBuildingTriangle;
                 }
 
                 if ((flags & 0x01) != 0)
@@ -4068,23 +4236,23 @@ namespace MM2.Archive
                         tmpl.GeometryChunks.TryGetValue("BLDG_VL", out fSecs) ||
                         tmpl.GeometryChunks.TryGetValue("VL", out fSecs))
                     {
-                        AppendBmsSectionsToChunk(chunk, tmpl.Shaders, fSecs, true, xa, ya, za, orig, fcdOverlapChunk, fcdRouteToOverlap);
+                        AppendBmsSectionsToChunk(chunk, tmpl.Shaders, fSecs, true, xa, ya, za, orig, fcdOverlapChunks, fcdRouteToOverlap);
                     }
 
                     if (tmpl.GeometryChunks.TryGetValue("GRND_H", out var gSecs) ||
                         tmpl.GeometryChunks.TryGetValue("GRND_M", out gSecs) ||
                         tmpl.GeometryChunks.TryGetValue("GRND_L", out gSecs))
                     {
-                        AppendBmsSectionsToChunk(chunk, tmpl.Shaders, gSecs, true, xa, ya, za, orig, fcdOverlapChunk, fcdRouteToOverlap);
+                        AppendBmsSectionsToChunk(chunk, tmpl.Shaders, gSecs, true, xa, ya, za, orig, fcdOverlapChunks, fcdRouteToOverlap);
                     }
                 }
                 if ((flags & 0x08) != 0 && tmpl.GeometryChunks.TryGetValue("LEFT", out var lSecs))
                 {
-                    AppendBmsSectionsToChunk(chunk, tmpl.Shaders, lSecs, true, xa, ya, za, orig, fcdOverlapChunk, fcdRouteToOverlap);
+                    AppendBmsSectionsToChunk(chunk, tmpl.Shaders, lSecs, true, xa, ya, za, orig, fcdOverlapChunks, fcdRouteToOverlap);
                 }
                 if ((flags & 0x10) != 0 && tmpl.GeometryChunks.TryGetValue("RIGHT", out var rSecs))
                 {
-                    AppendBmsSectionsToChunk(chunk, tmpl.Shaders, rSecs, true, xa, ya, za, orig, fcdOverlapChunk, fcdRouteToOverlap);
+                    AppendBmsSectionsToChunk(chunk, tmpl.Shaders, rSecs, true, xa, ya, za, orig, fcdOverlapChunks, fcdRouteToOverlap);
                 }
                 if ((flags & 0x20) != 0 &&
                     (tmpl.GeometryChunks.TryGetValue("TOP_H", out var tSecs) ||
@@ -4092,19 +4260,19 @@ namespace MM2.Archive
                      tmpl.GeometryChunks.TryGetValue("TOP_L", out tSecs) ||
                      tmpl.GeometryChunks.TryGetValue("TOP_VL", out tSecs)))
                 {
-                    AppendBmsSectionsToChunk(chunk, tmpl.Shaders, tSecs, true, xa, ya, za, orig, fcdOverlapChunk, fcdRouteToOverlap);
+                    AppendBmsSectionsToChunk(chunk, tmpl.Shaders, tSecs, true, xa, ya, za, orig, fcdOverlapChunks, fcdRouteToOverlap);
                 }
                 if (((flags & 0x40) != 0 || (flags & 0x400) != 0) &&
                     tmpl.GeometryChunks.TryGetValue("BACK", out var bSecs))
                 {
-                    AppendBmsSectionsToChunk(chunk, tmpl.Shaders, bSecs, true, xa, ya, za, orig, fcdOverlapChunk, fcdRouteToOverlap);
+                    AppendBmsSectionsToChunk(chunk, tmpl.Shaders, bSecs, true, xa, ya, za, orig, fcdOverlapChunks, fcdRouteToOverlap);
                 }
                 if ((flags & 0x200) != 0 &&
                     (tmpl.GeometryChunks.TryGetValue("UPPER_H", out var uSecs) ||
                      tmpl.GeometryChunks.TryGetValue("UPPER_M", out uSecs) ||
                      tmpl.GeometryChunks.TryGetValue("UPPER_L", out uSecs)))
                 {
-                    AppendBmsSectionsToChunk(chunk, tmpl.Shaders, uSecs, true, xa, ya, za, orig, fcdOverlapChunk, fcdRouteToOverlap);
+                    AppendBmsSectionsToChunk(chunk, tmpl.Shaders, uSecs, true, xa, ya, za, orig, fcdOverlapChunks, fcdRouteToOverlap);
                 }
             }
         }
@@ -8507,11 +8675,34 @@ namespace MM2.Archive
 
     internal sealed class Mm1TunnelVolumeData
     {
-        private readonly Dictionary<long, Vector2> cellFloorCeil = new Dictionary<long, Vector2>(4096);
-        private readonly List<Bounds> tunnelCellBounds = new List<Bounds>(48);
-        private readonly List<Vector3> portalVertices = new List<Vector3>(256);
+        private static readonly float[] PortalProbeDists = { 4f, 8f, 12f };
+
+        private sealed class TunnelZone
+        {
+            public Dictionary<long, float> FloorGrid = new Dictionary<long, float>(1024);
+            public Dictionary<long, float> CeilGrid = new Dictionary<long, float>(1024);
+            public readonly Dictionary<long, Vector2> Columns = new Dictionary<long, Vector2>(1024);
+            public readonly Dictionary<long, Vector2> Interior1m = new Dictionary<long, Vector2>(1024);
+            public readonly Dictionary<long, Vector2> Interior2m = new Dictionary<long, Vector2>(1024);
+            public Bounds ZoneBounds;
+            public bool HasBounds;
+        }
+
+        private readonly TunnelZone[] zones;
         private Bounds overallBounds;
         private bool hasOverallBounds;
+
+        public int ZoneCount => zones.Length;
+
+        public Mm1TunnelVolumeData(int zoneCount)
+        {
+            int count = Mathf.Max(1, zoneCount);
+            zones = new TunnelZone[count];
+            for (int i = 0; i < count; i++)
+            {
+                zones[i] = new TunnelZone();
+            }
+        }
 
         private static long PackCell(int gx, int gz)
         {
@@ -8524,24 +8715,21 @@ namespace MM2.Archive
             gz = (int)(uint)key;
         }
 
-        private void RecordSample(int gx, int gz, float minY, float maxY)
+        public void AddTunnelCellBounds(int zoneIndex, Bounds b)
         {
-            long key = PackCell(gx, gz);
-            if (cellFloorCeil.TryGetValue(key, out Vector2 fc))
+            if (zoneIndex < 0 || zoneIndex >= zones.Length) return;
+            TunnelZone z = zones[zoneIndex];
+            if (!z.HasBounds)
             {
-                if (minY < fc.x) fc.x = minY;
-                if (maxY > fc.y) fc.y = maxY;
-                cellFloorCeil[key] = fc;
+                z.ZoneBounds = b;
+                z.HasBounds = true;
             }
             else
             {
-                cellFloorCeil[key] = new Vector2(minY, maxY);
+                z.ZoneBounds.Encapsulate(b.min);
+                z.ZoneBounds.Encapsulate(b.max);
             }
-        }
 
-        public void AddTunnelCellBounds(Bounds b)
-        {
-            tunnelCellBounds.Add(b);
             if (!hasOverallBounds)
             {
                 overallBounds = b;
@@ -8554,17 +8742,18 @@ namespace MM2.Archive
             }
         }
 
-        public void AddPortalVertex(Vector3 v)
+        public void RasterizeTunnelTriangle(int zoneIndex, Vector3 u0, Vector3 u1, Vector3 u2, bool isCeiling)
         {
-            for (int i = 0; i < portalVertices.Count; i++)
-            {
-                if ((portalVertices[i] - v).sqrMagnitude < 0.09f) return;
-            }
-            portalVertices.Add(v);
-        }
+            if (zoneIndex < 0 || zoneIndex >= zones.Length) return;
 
-        public void RasterizeTunnelTriangle(Vector3 u0, Vector3 u1, Vector3 u2)
-        {
+            Vector3 n = Vector3.Cross(u1 - u0, u2 - u0);
+            float nLen = n.magnitude;
+            if (nLen < 1e-4f || Mathf.Abs(n.y) / nLen < 0.45f) return;
+
+            float denom = (u1.z - u2.z) * (u0.x - u2.x) + (u2.x - u1.x) * (u0.z - u2.z);
+            if (Mathf.Abs(denom) <= 1e-4f) return;
+
+            float invDenom = 1f / denom;
             float minX = Mathf.Min(u0.x, Mathf.Min(u1.x, u2.x));
             float maxX = Mathf.Max(u0.x, Mathf.Max(u1.x, u2.x));
             float minY = Mathf.Min(u0.y, Mathf.Min(u1.y, u2.y));
@@ -8572,19 +8761,13 @@ namespace MM2.Archive
             float minZ = Mathf.Min(u0.z, Mathf.Min(u1.z, u2.z));
             float maxZ = Mathf.Max(u0.z, Mathf.Max(u1.z, u2.z));
 
-            // Sample edges every 0.5m so vertical tunnel walls and narrow triangles are captured
-            SampleSegment(u0, u1, minY, maxY);
-            SampleSegment(u1, u2, minY, maxY);
-            SampleSegment(u2, u0, minY, maxY);
-
-            float denom = (u1.z - u2.z) * (u0.x - u2.x) + (u2.x - u1.x) * (u0.z - u2.z);
-            if (Mathf.Abs(denom) <= 1e-4f) return;
-
-            float invDenom = 1f / denom;
             int ix0 = Mathf.FloorToInt(minX);
             int ix1 = Mathf.FloorToInt(maxX);
             int iz0 = Mathf.FloorToInt(minZ);
             int iz1 = Mathf.FloorToInt(maxZ);
+
+            TunnelZone z = zones[zoneIndex];
+            Dictionary<long, float> targetGrid = isCeiling ? z.CeilGrid : z.FloorGrid;
 
             for (int gx = ix0; gx <= ix1; gx++)
             {
@@ -8595,59 +8778,104 @@ namespace MM2.Archive
                     float w0 = ((u1.z - u2.z) * (px - u2.x) + (u2.x - u1.x) * (pz - u2.z)) * invDenom;
                     float w1 = ((u2.z - u0.z) * (px - u2.x) + (u0.x - u2.x) * (pz - u2.z)) * invDenom;
                     float w2 = 1f - w0 - w1;
-                    if (w0 >= -0.08f && w1 >= -0.08f && w2 >= -0.08f)
+                    if (w0 >= -0.02f && w1 >= -0.02f && w2 >= -0.02f)
                     {
                         float y = Mathf.Clamp(w0 * u0.y + w1 * u1.y + w2 * u2.y, minY, maxY);
-                        RecordSample(gx, gz, y, y);
+                        long key = PackCell(gx, gz);
+                        if (targetGrid.TryGetValue(key, out float prevY))
+                        {
+                            if (isCeiling)
+                            {
+                                if (y > prevY) targetGrid[key] = y;
+                            }
+                            else
+                            {
+                                if (y < prevY) targetGrid[key] = y;
+                            }
+                        }
+                        else
+                        {
+                            targetGrid[key] = y;
+                        }
                     }
                 }
             }
         }
 
-        private void SampleSegment(Vector3 a, Vector3 b, float triMinY, float triMaxY)
+        public void FinalizeZones()
         {
-            float dx = b.x - a.x;
-            float dz = b.z - a.z;
-            float flatLen = Mathf.Sqrt(dx * dx + dz * dz);
-            int steps = Mathf.Max(1, Mathf.CeilToInt(flatLen * 2f));
-            for (int s = 0; s <= steps; s++)
+            for (int zi = 0; zi < zones.Length; zi++)
             {
-                float t = (float)s / steps;
-                float px = a.x + dx * t;
-                float pz = a.z + dz * t;
-                float py = Mathf.Lerp(a.y, b.y, t);
-                RecordSample(Mathf.FloorToInt(px), Mathf.FloorToInt(pz), Mathf.Min(py, triMinY), Mathf.Max(py, triMaxY));
-            }
-        }
-
-        public void FinalizeGrid()
-        {
-            if (cellFloorCeil.Count == 0) return;
-
-            var snapshot = new List<KeyValuePair<long, Vector2>>(cellFloorCeil);
-            for (int i = 0; i < snapshot.Count; i++)
-            {
-                UnpackCell(snapshot[i].Key, out int gx, out int gz);
-                Vector2 fc = snapshot[i].Value;
-
-                for (int ox = -1; ox <= 1; ox++)
+                TunnelZone z = zones[zi];
+                if (z.FloorGrid.Count == 0 || z.CeilGrid.Count == 0)
                 {
-                    for (int oz = -1; oz <= 1; oz++)
+                    z.FloorGrid = null;
+                    z.CeilGrid = null;
+                    continue;
+                }
+
+                // 1. Pair floor and ceiling samples at matching 1m columns (healing 1-cell seam cracks
+                // between adjacent tunnel segments without expanding outward into non-tunnel space).
+                foreach (var kvp in z.FloorGrid)
+                {
+                    long key = kvp.Key;
+                    float fy = kvp.Value;
+                    if (z.CeilGrid.TryGetValue(key, out float cy))
                     {
-                        if (ox == 0 && oz == 0) continue;
-                        if (cellFloorCeil.TryGetValue(PackCell(gx + ox, gz + oz), out Vector2 nfc))
+                        if (cy > fy + 1.5f)
                         {
-                            if (nfc.x < fc.x) fc.x = nfc.x;
-                            if (nfc.y > fc.y) fc.y = nfc.y;
+                            z.Columns[key] = new Vector2(fy, cy);
+                        }
+                        continue;
+                    }
+
+                    UnpackCell(key, out int gx, out int gz);
+                    float bestCy = float.MinValue;
+                    if (z.CeilGrid.TryGetValue(PackCell(gx - 1, gz), out float cL) && cL > bestCy) bestCy = cL;
+                    if (z.CeilGrid.TryGetValue(PackCell(gx + 1, gz), out float cR) && cR > bestCy) bestCy = cR;
+                    if (z.CeilGrid.TryGetValue(PackCell(gx, gz - 1), out float cD) && cD > bestCy) bestCy = cD;
+                    if (z.CeilGrid.TryGetValue(PackCell(gx, gz + 1), out float cU) && cU > bestCy) bestCy = cU;
+                    if (bestCy > fy + 1.5f)
+                    {
+                        z.Columns[key] = new Vector2(fy, bestCy);
+                    }
+                }
+
+                // 2. Build 1m-eroded strict interior (excludes outer tunnel walls & portal entrance seams)
+                // and 2m-eroded deep interior (excludes exterior street-facing building facades).
+                foreach (var kvp in z.Columns)
+                {
+                    long key = kvp.Key;
+                    UnpackCell(key, out int gx, out int gz);
+                    if (z.Columns.ContainsKey(PackCell(gx - 1, gz)) &&
+                        z.Columns.ContainsKey(PackCell(gx + 1, gz)) &&
+                        z.Columns.ContainsKey(PackCell(gx, gz - 1)) &&
+                        z.Columns.ContainsKey(PackCell(gx, gz + 1)))
+                    {
+                        z.Interior1m[key] = kvp.Value;
+
+                        bool deepOk = true;
+                        for (int ox = -2; ox <= 2 && deepOk; ox++)
+                        {
+                            for (int oz = -2; oz <= 2; oz++)
+                            {
+                                if (ox * ox + oz * oz > 4) continue;
+                                if (!z.Columns.ContainsKey(PackCell(gx + ox, gz + oz)))
+                                {
+                                    deepOk = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if (deepOk)
+                        {
+                            z.Interior2m[key] = kvp.Value;
                         }
                     }
                 }
 
-                if (fc.y < fc.x + 3.8f)
-                {
-                    fc.y = fc.x + 4.5f;
-                }
-                cellFloorCeil[snapshot[i].Key] = fc;
+                z.FloorGrid = null;
+                z.CeilGrid = null;
             }
         }
 
@@ -8661,9 +8889,11 @@ namespace MM2.Archive
                 return false;
             }
 
-            for (int i = 0; i < tunnelCellBounds.Count; i++)
+            for (int i = 0; i < zones.Length; i++)
             {
-                Bounds tb = tunnelCellBounds[i];
+                TunnelZone z = zones[i];
+                if (!z.HasBounds || z.Interior1m.Count == 0) continue;
+                Bounds tb = z.ZoneBounds;
                 if (b.max.x >= tb.min.x - marginXZ && b.min.x <= tb.max.x + marginXZ &&
                     b.max.y >= tb.min.y - marginY && b.min.y <= tb.max.y + marginY &&
                     b.max.z >= tb.min.z - marginXZ && b.min.z <= tb.max.z + marginXZ)
@@ -8674,13 +8904,198 @@ namespace MM2.Archive
             return false;
         }
 
-        private bool TryGetFloorCeilNear(float ux, float uz, int radiusCells, out Vector2 fc)
+        public int FindIntrudingZoneForSurfaceBmsTriangle(Vector3 u0, Vector3 u1, Vector3 u2)
+        {
+            return FindIntrudingZoneForTriangle(u0, u1, u2, useDeepInterior: false, sampleHorizontalInterior: true);
+        }
+
+        public int FindIntrudingZoneForBuildingTriangle(Vector3 u0, Vector3 u1, Vector3 u2)
+        {
+            return FindIntrudingZoneForTriangle(u0, u1, u2, useDeepInterior: true, sampleHorizontalInterior: false);
+        }
+
+        private int FindIntrudingZoneForTriangle(
+            Vector3 u0,
+            Vector3 u1,
+            Vector3 u2,
+            bool useDeepInterior,
+            bool sampleHorizontalInterior)
+        {
+            if (!hasOverallBounds) return -1;
+
+            float minX = Mathf.Min(u0.x, Mathf.Min(u1.x, u2.x));
+            float maxX = Mathf.Max(u0.x, Mathf.Max(u1.x, u2.x));
+            float minY = Mathf.Min(u0.y, Mathf.Min(u1.y, u2.y));
+            float maxY = Mathf.Max(u0.y, Mathf.Max(u1.y, u2.y));
+            float minZ = Mathf.Min(u0.z, Mathf.Min(u1.z, u2.z));
+            float maxZ = Mathf.Max(u0.z, Mathf.Max(u1.z, u2.z));
+
+            if (maxX < overallBounds.min.x || minX > overallBounds.max.x ||
+                maxY < overallBounds.min.y || minY > overallBounds.max.y ||
+                maxZ < overallBounds.min.z || minZ > overallBounds.max.z)
+            {
+                return -1;
+            }
+
+            bool isTallVertical = (maxY - minY) > 0.5f;
+
+            for (int zi = 0; zi < zones.Length; zi++)
+            {
+                TunnelZone z = zones[zi];
+                if (!z.HasBounds) continue;
+                Dictionary<long, Vector2> grid = useDeepInterior ? z.Interior2m : z.Interior1m;
+                if (grid.Count == 0) continue;
+
+                Bounds tb = z.ZoneBounds;
+                if (maxX < tb.min.x || minX > tb.max.x ||
+                    maxY < tb.min.y || minY > tb.max.y ||
+                    maxZ < tb.min.z || minZ > tb.max.z)
+                {
+                    continue;
+                }
+
+                if (DoesTriangleIntrudeGrid(grid, tb, u0, u1, u2, minX, maxX, minY, maxY, minZ, maxZ, isTallVertical, sampleHorizontalInterior))
+                {
+                    return zi;
+                }
+            }
+
+            return -1;
+        }
+
+        private static bool CheckPointStrictlyInsideAirspace(
+            Dictionary<long, Vector2> grid,
+            Vector3 p,
+            float triMinY,
+            float triMaxY,
+            bool isTallVertical)
+        {
+            long key = PackCell(Mathf.FloorToInt(p.x), Mathf.FloorToInt(p.z));
+            if (!grid.TryGetValue(key, out Vector2 fc))
+            {
+                return false;
+            }
+
+            const float marginY = 0.20f;
+            if (p.y > fc.x + marginY && p.y < fc.y - marginY)
+            {
+                return true;
+            }
+            if (isTallVertical && triMinY < fc.y - marginY && triMaxY > fc.x + marginY)
+            {
+                return true;
+            }
+            return false;
+        }
+
+        private static bool CheckEdgeStrictlyInsideAirspace(
+            Dictionary<long, Vector2> grid,
+            Vector3 a,
+            Vector3 b,
+            float triMinY,
+            float triMaxY,
+            bool isTallVertical)
+        {
+            float dx = b.x - a.x;
+            float dz = b.z - a.z;
+            float flatLen = Mathf.Sqrt(dx * dx + dz * dz);
+            int steps = Mathf.Max(1, Mathf.CeilToInt(flatLen));
+            for (int s = 1; s < steps; s++)
+            {
+                float t = (float)s / steps;
+                Vector3 p = Vector3.Lerp(a, b, t);
+                if (CheckPointStrictlyInsideAirspace(grid, p, triMinY, triMaxY, isTallVertical))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool DoesTriangleIntrudeGrid(
+            Dictionary<long, Vector2> grid,
+            Bounds zoneBounds,
+            Vector3 u0,
+            Vector3 u1,
+            Vector3 u2,
+            float minX,
+            float maxX,
+            float minY,
+            float maxY,
+            float minZ,
+            float maxZ,
+            bool isTallVertical,
+            bool sampleHorizontalInterior)
+        {
+            if (CheckPointStrictlyInsideAirspace(grid, u0, minY, maxY, isTallVertical) ||
+                CheckPointStrictlyInsideAirspace(grid, u1, minY, maxY, isTallVertical) ||
+                CheckPointStrictlyInsideAirspace(grid, u2, minY, maxY, isTallVertical) ||
+                CheckPointStrictlyInsideAirspace(grid, (u0 + u1 + u2) * (1f / 3f), minY, maxY, isTallVertical))
+            {
+                return true;
+            }
+
+            if (CheckEdgeStrictlyInsideAirspace(grid, u0, u1, minY, maxY, isTallVertical) ||
+                CheckEdgeStrictlyInsideAirspace(grid, u1, u2, minY, maxY, isTallVertical) ||
+                CheckEdgeStrictlyInsideAirspace(grid, u2, u0, minY, maxY, isTallVertical))
+            {
+                return true;
+            }
+
+            if (!sampleHorizontalInterior)
+            {
+                return false;
+            }
+
+            float denom = (u1.z - u2.z) * (u0.x - u2.x) + (u2.x - u1.x) * (u0.z - u2.z);
+            if (Mathf.Abs(denom) <= 1e-4f) return false;
+
+            int ix0 = Mathf.FloorToInt(Mathf.Max(minX, zoneBounds.min.x));
+            int ix1 = Mathf.FloorToInt(Mathf.Min(maxX, zoneBounds.max.x));
+            int iz0 = Mathf.FloorToInt(Mathf.Max(minZ, zoneBounds.min.z));
+            int iz1 = Mathf.FloorToInt(Mathf.Min(maxZ, zoneBounds.max.z));
+            if (ix1 < ix0 || iz1 < iz0) return false;
+
+            long area = (long)(ix1 - ix0 + 1) * (long)(iz1 - iz0 + 1);
+            if (area > 60000L) return false;
+
+            float invDenom = 1f / denom;
+            const float marginY = 0.20f;
+            for (int gx = ix0; gx <= ix1; gx++)
+            {
+                float px = gx + 0.5f;
+                for (int gz = iz0; gz <= iz1; gz++)
+                {
+                    if (!grid.TryGetValue(PackCell(gx, gz), out Vector2 fc)) continue;
+                    float pz = gz + 0.5f;
+                    float w0 = ((u1.z - u2.z) * (px - u2.x) + (u2.x - u1.x) * (pz - u2.z)) * invDenom;
+                    float w1 = ((u2.z - u0.z) * (px - u2.x) + (u0.x - u2.x) * (pz - u2.z)) * invDenom;
+                    float w2 = 1f - w0 - w1;
+                    if (w0 >= -0.02f && w1 >= -0.02f && w2 >= -0.02f)
+                    {
+                        float y = Mathf.Clamp(w0 * u0.y + w1 * u1.y + w2 * u2.y, minY, maxY);
+                        if (y > fc.x + marginY && y < fc.y - marginY)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private static bool TryGetFloorCeilNear(Dictionary<long, Vector2> grid, float ux, float uz, int radiusCells, out Vector2 fc)
         {
             int cx = Mathf.FloorToInt(ux);
             int cz = Mathf.FloorToInt(uz);
-            if (cellFloorCeil.TryGetValue(PackCell(cx, cz), out fc))
+            if (grid.TryGetValue(PackCell(cx, cz), out fc))
             {
                 return true;
+            }
+            if (radiusCells <= 0)
+            {
+                return false;
             }
 
             bool found = false;
@@ -8690,7 +9105,7 @@ namespace MM2.Archive
                 for (int oz = -radiusCells; oz <= radiusCells; oz++)
                 {
                     if (ox == 0 && oz == 0) continue;
-                    if (cellFloorCeil.TryGetValue(PackCell(cx + ox, cz + oz), out Vector2 nfc))
+                    if (grid.TryGetValue(PackCell(cx + ox, cz + oz), out Vector2 nfc))
                     {
                         if (nfc.x < fc.x) fc.x = nfc.x;
                         if (nfc.y > fc.y) fc.y = nfc.y;
@@ -8701,198 +9116,65 @@ namespace MM2.Archive
             return found;
         }
 
-        private bool IsPortalEntranceRoadTriangle(Vector3 u0, Vector3 u1, Vector3 u2)
+        public bool IsPositionInZone(int zoneIndex, Vector3 pos, float heightAboveRoad, bool wasInZone)
         {
-            if (portalVertices.Count == 0) return false;
+            if (zoneIndex < 0 || zoneIndex >= zones.Length) return false;
+            TunnelZone z = zones[zoneIndex];
+            if (!z.HasBounds || z.Columns.Count == 0) return false;
 
-            Vector3 n = Vector3.Cross(u1 - u0, u2 - u0);
-            if (n.sqrMagnitude > 1e-6f)
-            {
-                n.Normalize();
-                if (Mathf.Abs(n.y) < 0.45f) return false;
-            }
-
-            // If any vertex or centroid is deep inside the tunnel where the triangle is well above the tunnel floor,
-            // it is a cross-street bridging over the tunnel, not a portal entrance seam.
-            Vector3 c = (u0 + u1 + u2) * (1f / 3f);
-            if (TryGetFloorCeilNear(u0.x, u0.z, 0, out Vector2 fc0) && Mathf.Abs(u0.y - fc0.x) > 0.75f) return false;
-            if (TryGetFloorCeilNear(u1.x, u1.z, 0, out Vector2 fc1) && Mathf.Abs(u1.y - fc1.x) > 0.75f) return false;
-            if (TryGetFloorCeilNear(u2.x, u2.z, 0, out Vector2 fc2) && Mathf.Abs(u2.y - fc2.x) > 0.75f) return false;
-            if (TryGetFloorCeilNear(c.x, c.z, 0, out Vector2 fcc) && Mathf.Abs(c.y - fcc.x) > 0.75f) return false;
-
-            for (int i = 0; i < portalVertices.Count; i++)
-            {
-                Vector3 pv = portalVertices[i];
-                if (IsVertexNearPortal(u0, pv) || IsVertexNearPortal(u1, pv) || IsVertexNearPortal(u2, pv))
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        private static bool IsVertexNearPortal(Vector3 v, Vector3 pv)
-        {
-            float dx = v.x - pv.x;
-            float dz = v.z - pv.z;
-            return (dx * dx + dz * dz) <= 1.44f && Mathf.Abs(v.y - pv.y) <= 0.65f;
-        }
-
-        public bool ShouldRouteSurfaceBmsTriangleToOverlap(Vector3 u0, Vector3 u1, Vector3 u2, Bounds cellBounds)
-        {
-            if (IsPortalEntranceRoadTriangle(u0, u1, u2))
+            float pad = wasInZone ? 2.5f : 1.5f;
+            Bounds tb = z.ZoneBounds;
+            if (pos.x < tb.min.x - pad || pos.x > tb.max.x + pad ||
+                pos.z < tb.min.z - pad || pos.z > tb.max.z + pad ||
+                pos.y < tb.min.y - 3.0f || pos.y > tb.max.y + 3.0f)
             {
                 return false;
             }
 
-            float minY = Mathf.Min(u0.y, Mathf.Min(u1.y, u2.y));
-            float maxY = Mathf.Max(u0.y, Mathf.Max(u1.y, u2.y));
-
-            if (DoesTriangleHitTunnelGrid(u0, u1, u2, minY, maxY, radiusCells: 1, ceilMargin: 2.5f))
-            {
-                return true;
-            }
-
-            // Also catch vertical retaining/river walls (_a.bms / _a2.bms) and road decks on cells that
-            // directly overlap a tunnel cell's 3D volume within 4.0m horizontally.
-            float minX = Mathf.Min(u0.x, Mathf.Min(u1.x, u2.x));
-            float maxX = Mathf.Max(u0.x, Mathf.Max(u1.x, u2.x));
-            float minZ = Mathf.Min(u0.z, Mathf.Min(u1.z, u2.z));
-            float maxZ = Mathf.Max(u0.z, Mathf.Max(u1.z, u2.z));
-
-            for (int i = 0; i < tunnelCellBounds.Count; i++)
-            {
-                Bounds tb = tunnelCellBounds[i];
-                if (maxX >= tb.min.x - 4.0f && minX <= tb.max.x + 4.0f &&
-                    maxZ >= tb.min.z - 4.0f && minZ <= tb.max.z + 4.0f &&
-                    maxY >= tb.min.y - 1.0f && minY <= tb.max.y + 2.5f)
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        public bool ShouldRouteBuildingTriangleToOverlap(Vector3 u0, Vector3 u1, Vector3 u2)
-        {
-            if (!hasOverallBounds) return false;
-
-            float minX = Mathf.Min(u0.x, Mathf.Min(u1.x, u2.x));
-            float maxX = Mathf.Max(u0.x, Mathf.Max(u1.x, u2.x));
-            float minY = Mathf.Min(u0.y, Mathf.Min(u1.y, u2.y));
-            float maxY = Mathf.Max(u0.y, Mathf.Max(u1.y, u2.y));
-            float minZ = Mathf.Min(u0.z, Mathf.Min(u1.z, u2.z));
-            float maxZ = Mathf.Max(u0.z, Mathf.Max(u1.z, u2.z));
-
-            if (maxX < overallBounds.min.x - 1.5f || minX > overallBounds.max.x + 1.5f ||
-                maxY < overallBounds.min.y - 1.5f || minY > overallBounds.max.y + 1.5f ||
-                maxZ < overallBounds.min.z - 1.5f || minZ > overallBounds.max.z + 1.5f)
-            {
-                return false;
-            }
-
-            return DoesTriangleHitTunnelGrid(u0, u1, u2, minY, maxY, radiusCells: 1, ceilMargin: 0.45f);
-        }
-
-        private bool DoesTriangleHitTunnelGrid(Vector3 u0, Vector3 u1, Vector3 u2, float minY, float maxY, int radiusCells, float ceilMargin)
-        {
-            if (CheckPointAgainstGrid(u0, minY, maxY, radiusCells, ceilMargin) ||
-                CheckPointAgainstGrid(u1, minY, maxY, radiusCells, ceilMargin) ||
-                CheckPointAgainstGrid(u2, minY, maxY, radiusCells, ceilMargin) ||
-                CheckPointAgainstGrid((u0 + u1 + u2) * (1f / 3f), minY, maxY, radiusCells, ceilMargin))
-            {
-                return true;
-            }
-
-            if (CheckEdgeAgainstGrid(u0, u1, minY, maxY, radiusCells, ceilMargin) ||
-                CheckEdgeAgainstGrid(u1, u2, minY, maxY, radiusCells, ceilMargin) ||
-                CheckEdgeAgainstGrid(u2, u0, minY, maxY, radiusCells, ceilMargin) ||
-                CheckEdgeAgainstGrid((u0 + u1) * 0.5f, u2, minY, maxY, radiusCells, ceilMargin))
-            {
-                return true;
-            }
-
-            return false;
-        }
-
-        private bool CheckEdgeAgainstGrid(Vector3 a, Vector3 b, float triMinY, float triMaxY, int radiusCells, float ceilMargin)
-        {
-            float dx = b.x - a.x;
-            float dz = b.z - a.z;
-            float flatLen = Mathf.Sqrt(dx * dx + dz * dz);
-            int steps = Mathf.Max(1, Mathf.CeilToInt(flatLen));
-            for (int s = 1; s < steps; s++)
-            {
-                float t = (float)s / steps;
-                Vector3 p = Vector3.Lerp(a, b, t);
-                if (CheckPointAgainstGrid(p, triMinY, triMaxY, radiusCells, ceilMargin))
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        private bool CheckPointAgainstGrid(Vector3 p, float triMinY, float triMaxY, int radiusCells, float ceilMargin)
-        {
-            if (!TryGetFloorCeilNear(p.x, p.z, radiusCells, out Vector2 fc))
-            {
-                return false;
-            }
-            if (p.y >= fc.x - 1.2f && p.y <= fc.y + ceilMargin)
-            {
-                return true;
-            }
-            if (triMinY <= fc.y + 0.25f && triMaxY >= fc.x - 0.5f)
-            {
-                return true;
-            }
-            return false;
-        }
-
-        public bool IsPositionInTunnel(Vector3 pos, float heightAboveRoad, bool wasInTunnel)
-        {
-            int radius = wasInTunnel ? 2 : 1;
-            if (!TryGetFloorCeilNear(pos.x, pos.z, radius, out Vector2 fc))
+            int radius = wasInZone ? 2 : 1;
+            if (!TryGetFloorCeilNear(z.Columns, pos.x, pos.z, radius, out Vector2 fc))
             {
                 return false;
             }
 
             float groundY = pos.y - heightAboveRoad;
-            if (wasInTunnel)
+            if (wasInZone)
             {
                 return groundY >= fc.x - 2.2f && groundY <= fc.x + 2.8f && groundY <= fc.y + 0.35f;
             }
             return groundY >= fc.x - 1.6f && groundY <= fc.x + 1.9f && groundY < fc.y - 0.25f;
         }
 
-        public bool IsLookingIntoTunnelPortal(Vector3 playerPos, Vector3 playerFwd, Vector3 camPos, Vector3 camFwd)
+        public bool IsLookingIntoZonePortal(int zoneIndex, Vector3 playerPos, Vector3 playerFwd, Vector3 camPos, Vector3 camFwd)
         {
-            if (ProbePortalAhead(playerPos, playerFwd, 0.55f) ||
-                ProbePortalAhead(camPos, camFwd, 1.5f))
-            {
-                return true;
-            }
-            return false;
+            if (zoneIndex < 0 || zoneIndex >= zones.Length) return false;
+            TunnelZone z = zones[zoneIndex];
+            if (!z.HasBounds || z.Interior1m.Count == 0) return false;
+
+            return ProbeZonePortalAhead(z, playerPos, playerFwd, 0.55f) ||
+                   ProbeZonePortalAhead(z, camPos, camFwd, 1.5f);
         }
 
-        private bool ProbePortalAhead(Vector3 origin, Vector3 forward, float heightAboveRoad)
+        private static bool ProbeZonePortalAhead(TunnelZone z, Vector3 origin, Vector3 forward, float heightAboveRoad)
         {
+            Bounds tb = z.ZoneBounds;
+            if (origin.x < tb.min.x - 14f || origin.x > tb.max.x + 14f ||
+                origin.z < tb.min.z - 14f || origin.z > tb.max.z + 14f)
+            {
+                return false;
+            }
+
             Vector3 flatFwd = new Vector3(forward.x, 0f, forward.z);
             if (flatFwd.sqrMagnitude < 0.01f) return false;
             flatFwd.Normalize();
 
             float baseGroundY = origin.y - heightAboveRoad;
-            float[] dists = { 5f, 10f, 16f };
-            for (int i = 0; i < dists.Length; i++)
+            for (int i = 0; i < PortalProbeDists.Length; i++)
             {
-                Vector3 probe = origin + flatFwd * dists[i];
-                if (TryGetFloorCeilNear(probe.x, probe.z, 1, out Vector2 fc))
+                Vector3 probe = origin + flatFwd * PortalProbeDists[i];
+                if (TryGetFloorCeilNear(z.Interior1m, probe.x, probe.z, 0, out Vector2 fc))
                 {
-                    // Only trigger portal look-ahead if the tunnel floor ahead is near or sloping down from
-                    // the vehicle's current ground elevation (not 3.5m+ below a perpendicular cross-street).
-                    if (baseGroundY >= fc.x - 1.5f && baseGroundY <= fc.x + 1.85f && fc.x < fc.y - 1.0f)
+                    if (baseGroundY >= fc.x - 1.25f && baseGroundY <= fc.x + 1.65f && fc.x < fc.y - 1.5f)
                     {
                         return true;
                     }
@@ -8904,18 +9186,43 @@ namespace MM2.Archive
 
     public sealed class MM2Mm1TunnelPortalController : MonoBehaviour
     {
-        private Mm1TunnelVolumeData tunnelVolume;
-        private MeshRenderer overlapRenderer;
-        private MeshCollider overlapCollider;
-        private Transform playerTransform;
-        private bool playerInTunnel;
-        private bool cameraInTunnel;
+        private struct ZoneBinding
+        {
+            public int ZoneIndex;
+            public MeshRenderer Renderer;
+            public MeshCollider Collider;
+            public bool PlayerInZone;
+            public bool CameraInZone;
+        }
 
-        internal void Initialize(Mm1TunnelVolumeData volume, MeshRenderer renderer, MeshCollider collider)
+        private Mm1TunnelVolumeData tunnelVolume;
+        private ZoneBinding[] zoneBindings;
+        private Transform playerTransform;
+
+        internal void Initialize(
+            Mm1TunnelVolumeData volume,
+            List<(int zoneIndex, MeshRenderer renderer, MeshCollider collider)> bindings)
         {
             tunnelVolume = volume;
-            overlapRenderer = renderer;
-            overlapCollider = collider;
+            if (bindings != null && bindings.Count > 0)
+            {
+                zoneBindings = new ZoneBinding[bindings.Count];
+                for (int i = 0; i < bindings.Count; i++)
+                {
+                    zoneBindings[i] = new ZoneBinding
+                    {
+                        ZoneIndex = bindings[i].zoneIndex,
+                        Renderer = bindings[i].renderer,
+                        Collider = bindings[i].collider,
+                        PlayerInZone = false,
+                        CameraInZone = false
+                    };
+                }
+            }
+            else
+            {
+                zoneBindings = null;
+            }
             UpdatePortalCulling();
         }
 
@@ -8931,7 +9238,7 @@ namespace MM2.Archive
 
         private void UpdatePortalCulling()
         {
-            if (tunnelVolume == null) return;
+            if (tunnelVolume == null || zoneBindings == null || zoneBindings.Length == 0) return;
 
             if (playerTransform == null)
             {
@@ -8949,43 +9256,43 @@ namespace MM2.Archive
             {
                 playerPos = playerTransform.position;
                 playerFwd = playerTransform.forward;
-                playerInTunnel = tunnelVolume.IsPositionInTunnel(playerPos, 0.55f, playerInTunnel);
-            }
-            else
-            {
-                playerInTunnel = false;
             }
 
             Camera mainCam = Camera.main;
             Vector3 camPos = playerPos;
             Vector3 camFwd = playerFwd;
-            if (mainCam != null)
+            bool hasCam = mainCam != null;
+            if (hasCam)
             {
                 Transform ct = mainCam.transform;
                 camPos = ct.position;
                 camFwd = ct.forward;
-                cameraInTunnel = tunnelVolume.IsPositionInTunnel(camPos, 1.5f, cameraInTunnel);
-            }
-            else
-            {
-                cameraInTunnel = false;
             }
 
-            bool lookingIntoPortal = !playerInTunnel &&
-                                     !cameraInTunnel &&
-                                     hasPlayer &&
-                                     tunnelVolume.IsLookingIntoTunnelPortal(playerPos, playerFwd, camPos, camFwd);
-
-            bool enableVisuals = !(playerInTunnel || cameraInTunnel || lookingIntoPortal);
-            bool enableCollision = !playerInTunnel;
-
-            if (overlapRenderer != null && overlapRenderer.enabled != enableVisuals)
+            for (int i = 0; i < zoneBindings.Length; i++)
             {
-                overlapRenderer.enabled = enableVisuals;
-            }
-            if (overlapCollider != null && overlapCollider.enabled != enableCollision)
-            {
-                overlapCollider.enabled = enableCollision;
+                ref ZoneBinding zb = ref zoneBindings[i];
+                zb.PlayerInZone = hasPlayer &&
+                                  tunnelVolume.IsPositionInZone(zb.ZoneIndex, playerPos, 0.55f, zb.PlayerInZone);
+                zb.CameraInZone = hasCam &&
+                                  tunnelVolume.IsPositionInZone(zb.ZoneIndex, camPos, 1.5f, zb.CameraInZone);
+
+                bool lookingIntoPortal = !zb.PlayerInZone &&
+                                         !zb.CameraInZone &&
+                                         hasPlayer &&
+                                         tunnelVolume.IsLookingIntoZonePortal(zb.ZoneIndex, playerPos, playerFwd, camPos, camFwd);
+
+                bool enableVisuals = !(zb.PlayerInZone || zb.CameraInZone || lookingIntoPortal);
+                bool enableCollision = !zb.PlayerInZone;
+
+                if (zb.Renderer != null && zb.Renderer.enabled != enableVisuals)
+                {
+                    zb.Renderer.enabled = enableVisuals;
+                }
+                if (zb.Collider != null && zb.Collider.enabled != enableCollision)
+                {
+                    zb.Collider.enabled = enableCollision;
+                }
             }
         }
     }
