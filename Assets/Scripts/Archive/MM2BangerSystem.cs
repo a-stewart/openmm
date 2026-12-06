@@ -41,6 +41,7 @@ namespace MM2.Archive
                 if (IsTreeOrFoliage || IsGlassOrDoor ||
                     PkgName.IndexOf("light", StringComparison.OrdinalIgnoreCase) >= 0 ||
                     PkgName.IndexOf("traflit", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    PkgName.IndexOf("tplttrafc", StringComparison.OrdinalIgnoreCase) >= 0 ||
                     PkgName.IndexOf("pole", StringComparison.OrdinalIgnoreCase) >= 0 ||
                     PkgName.IndexOf("sign", StringComparison.OrdinalIgnoreCase) >= 0 ||
                     PkgName.IndexOf("awning", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -110,6 +111,19 @@ namespace MM2.Archive
         public Mesh SharedMesh;
         public Material[] SharedMaterials;
         public MM2BangerSpec PartSpec;
+    }
+
+    public enum TrafficLightVisualState
+    {
+        Off = 0,
+        GreenDay = 1,
+        YellowDay = 2,
+        RedDay = 3,
+        RedYellowDay = 4,
+        GreenNight = 5,
+        YellowNight = 6,
+        RedNight = 7,
+        RedYellowNight = 8
     }
 
     public sealed class MM2BangerMeshBundle
@@ -255,14 +269,50 @@ namespace MM2.Archive
                 : fallback;
         }
 
+        public static bool IsTrafficLightPkg(string pkgName)
+        {
+            if (string.IsNullOrEmpty(pkgName)) return false;
+            return pkgName.IndexOf("traflit", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   pkgName.IndexOf("tplttrafc", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        public static MM2BangerMeshBundle GetOrCreateTrafficLightBundle(
+            string pkgName,
+            TrafficLightVisualState state,
+            MM2BangerSpec spec)
+        {
+            if (string.IsNullOrWhiteSpace(pkgName)) return null;
+            string cleanName = pkgName.Trim().ToLowerInvariant();
+            string cacheKey = $"{cleanName}#tl_{(int)state}";
+            if (bundleCache.TryGetValue(cacheKey, out MM2BangerMeshBundle cached) &&
+                cached != null && cached.SharedMesh != null)
+            {
+                return cached;
+            }
+
+            MM2RuntimePkgLoader.ParsedPkg tmpl = MM2RuntimePkgLoader.LoadPkg(cleanName);
+            if (tmpl == null) return null;
+
+            return BuildAndCacheMeshBundle(cleanName, cacheKey, (int)state, 0, tmpl, spec, isTrafficLight: true, trafficLightState: state);
+        }
+
         public static MM2BangerMeshBundle GetOrCreateMeshBundle(string pkgName, int variant, MM2BangerSpec spec)
         {
             string cleanName = pkgName.Trim().ToLowerInvariant();
             MM2RuntimePkgLoader.ParsedPkg tmpl = MM2RuntimePkgLoader.LoadPkg(cleanName);
             if (tmpl == null) return null;
 
-            bool isTrafficLight = cleanName.IndexOf("traflit", StringComparison.OrdinalIgnoreCase) >= 0;
-            int numVariants = isTrafficLight ? 3 : Mathf.Max(1, tmpl.NumPaintjobs);
+            bool isTrafficLight = IsTrafficLightPkg(cleanName);
+            if (isTrafficLight)
+            {
+                int vMod = Mathf.Abs(variant) % 3;
+                TrafficLightVisualState initialState = vMod == 0
+                    ? TrafficLightVisualState.GreenDay
+                    : (vMod == 1 ? TrafficLightVisualState.RedDay : TrafficLightVisualState.YellowDay);
+                return GetOrCreateTrafficLightBundle(cleanName, initialState, spec);
+            }
+
+            int numVariants = Mathf.Max(1, tmpl.NumPaintjobs);
             int variantIdx = Mathf.Abs(variant) % numVariants;
             int pj = tmpl.NumPaintjobs > 0 ? variantIdx % tmpl.NumPaintjobs : 0;
 
@@ -273,6 +323,73 @@ namespace MM2.Archive
                 return cached;
             }
 
+            return BuildAndCacheMeshBundle(cleanName, cacheKey, variantIdx, pj, tmpl, spec, isTrafficLight: false, trafficLightState: TrafficLightVisualState.Off);
+        }
+
+        private static readonly Color32 Mm1GreenGlowTint = new Color32(55, 255, 85, 255);
+        private static readonly Color32 Mm1YellowGlowTint = new Color32(255, 200, 35, 255);
+        private static readonly Color32 Mm1RedGlowTint = new Color32(255, 45, 35, 255);
+
+        private static void AppendTrafficLightGlowChunk(
+            MM2RuntimePkgLoader.ParsedPkg tmpl,
+            string primaryChunk,
+            string fallbackChunk,
+            bool subtractCg,
+            Vector3 cg,
+            Color32? tintOverride,
+            List<MM2RuntimePkgLoader.PkgSection> dstSections,
+            List<Color32?> dstTints)
+        {
+            List<MM2RuntimePkgLoader.PkgSection> glowSecs = null;
+            if (!string.IsNullOrEmpty(primaryChunk))
+            {
+                tmpl.GeometryChunks.TryGetValue(primaryChunk, out glowSecs);
+            }
+            if ((glowSecs == null || glowSecs.Count == 0) && !string.IsNullOrEmpty(fallbackChunk))
+            {
+                tmpl.GeometryChunks.TryGetValue(fallbackChunk, out glowSecs);
+            }
+            if (glowSecs == null || glowSecs.Count == 0) return;
+
+            for (int s = 0; s < glowSecs.Count; s++)
+            {
+                MM2RuntimePkgLoader.PkgSection srcSec = glowSecs[s];
+                if (srcSec == null || srcSec.Positions.Count == 0 || srcSec.Triangles.Count < 3) continue;
+
+                var shiftedSec = new MM2RuntimePkgLoader.PkgSection
+                {
+                    ShaderOffset = srcSec.ShaderOffset
+                };
+                for (int v = 0; v < srcSec.Positions.Count; v++)
+                {
+                    Vector3 gp = srcSec.Positions[v];
+                    if (subtractCg)
+                    {
+                        shiftedSec.Positions.Add(new Vector3(gp.x - cg.x, gp.y - cg.y, gp.z - cg.z + 0.015f));
+                    }
+                    else
+                    {
+                        shiftedSec.Positions.Add(new Vector3(gp.x, gp.y, gp.z + 0.015f));
+                    }
+                }
+                shiftedSec.Normals.AddRange(srcSec.Normals);
+                shiftedSec.UVs.AddRange(srcSec.UVs);
+                shiftedSec.Triangles.AddRange(srcSec.Triangles);
+                dstSections.Add(shiftedSec);
+                dstTints.Add(tintOverride);
+            }
+        }
+
+        private static MM2BangerMeshBundle BuildAndCacheMeshBundle(
+            string cleanName,
+            string cacheKey,
+            int variantIdx,
+            int pj,
+            MM2RuntimePkgLoader.ParsedPkg tmpl,
+            MM2BangerSpec spec,
+            bool isTrafficLight,
+            TrafficLightVisualState trafficLightState)
+        {
             string[] lodOrder = { "H", "M", "L", "VL", "BODY_H" };
             List<MM2RuntimePkgLoader.PkgSection> mainSections = null;
             foreach (string lod in lodOrder)
@@ -285,40 +402,69 @@ namespace MM2.Archive
             if (mainSections == null || mainSections.Count == 0) return null;
 
             List<MM2RuntimePkgLoader.PkgSection> combinedMainSections = mainSections;
-            if (isTrafficLight)
+            List<Color32?> sectionTints = null;
+
+            if (isTrafficLight && trafficLightState != TrafficLightVisualState.Off)
             {
                 combinedMainSections = new List<MM2RuntimePkgLoader.PkgSection>(mainSections);
-                string[] glowChunks = variantIdx == 0
-                    ? new[] { "GREENGLOWDAY_H", "WALK_DAY_H" }
-                    : (variantIdx == 1
-                        ? new[] { "REDGLOWDAY_H", "NOWALK_DAY_H" }
-                        : new[] { "YELLOWGLOWDAY_H", "NOWALK_DAY_H" });
+                sectionTints = new List<Color32?>(mainSections.Count + 4);
+                for (int i = 0; i < mainSections.Count; i++) sectionTints.Add(null);
+
+                bool isNight = trafficLightState == TrafficLightVisualState.GreenNight ||
+                               trafficLightState == TrafficLightVisualState.YellowNight ||
+                               trafficLightState == TrafficLightVisualState.RedNight ||
+                               trafficLightState == TrafficLightVisualState.RedYellowNight;
+
+                bool showGreen = trafficLightState == TrafficLightVisualState.GreenDay ||
+                                 trafficLightState == TrafficLightVisualState.GreenNight;
+                bool showYellow = trafficLightState == TrafficLightVisualState.YellowDay ||
+                                  trafficLightState == TrafficLightVisualState.YellowNight ||
+                                  trafficLightState == TrafficLightVisualState.RedYellowDay ||
+                                  trafficLightState == TrafficLightVisualState.RedYellowNight;
+                bool showRed = trafficLightState == TrafficLightVisualState.RedDay ||
+                               trafficLightState == TrafficLightVisualState.RedNight ||
+                               trafficLightState == TrafficLightVisualState.RedYellowDay ||
+                               trafficLightState == TrafficLightVisualState.RedYellowNight;
+
+                // Detect MM1 .bms glow naming (already CG-centered) vs MM2 .pkg glow naming (ground-origin based)
+                bool hasMm1GlowChunks = tmpl.GeometryChunks.ContainsKey("GLOWGREENDAY") ||
+                                        tmpl.GeometryChunks.ContainsKey("GLOWREDDAY") ||
+                                        tmpl.GeometryChunks.ContainsKey("GLOWYELLOWDAY");
 
                 Vector3 cg = spec != null ? spec.CG : Vector3.zero;
-                for (int g = 0; g < glowChunks.Length; g++)
+                if (hasMm1GlowChunks)
                 {
-                    if (tmpl.GeometryChunks.TryGetValue(glowChunks[g], out List<MM2RuntimePkgLoader.PkgSection> glowSecs) &&
-                        glowSecs != null)
+                    if (showGreen)
                     {
-                        for (int s = 0; s < glowSecs.Count; s++)
-                        {
-                            MM2RuntimePkgLoader.PkgSection srcSec = glowSecs[s];
-                            if (srcSec == null || srcSec.Positions.Count == 0 || srcSec.Triangles.Count < 3) continue;
-
-                            var shiftedSec = new MM2RuntimePkgLoader.PkgSection
-                            {
-                                ShaderOffset = srcSec.ShaderOffset
-                            };
-                            for (int v = 0; v < srcSec.Positions.Count; v++)
-                            {
-                                Vector3 gp = srcSec.Positions[v];
-                                shiftedSec.Positions.Add(new Vector3(gp.x - cg.x, gp.y - cg.y, gp.z - cg.z + 0.015f));
-                            }
-                            shiftedSec.Normals.AddRange(srcSec.Normals);
-                            shiftedSec.UVs.AddRange(srcSec.UVs);
-                            shiftedSec.Triangles.AddRange(srcSec.Triangles);
-                            combinedMainSections.Add(shiftedSec);
-                        }
+                        AppendTrafficLightGlowChunk(tmpl, isNight ? "GLOWGREENNIGHT" : "GLOWGREENDAY", "GLOWGREENDAY", false, cg, Mm1GreenGlowTint, combinedMainSections, sectionTints);
+                    }
+                    if (showYellow)
+                    {
+                        AppendTrafficLightGlowChunk(tmpl, isNight ? "GLOWYELLOWNIGHT" : "GLOWYELLOWDAY", "GLOWYELLOWDAY", false, cg, Mm1YellowGlowTint, combinedMainSections, sectionTints);
+                    }
+                    if (showRed)
+                    {
+                        AppendTrafficLightGlowChunk(tmpl, isNight ? "GLOWREDNIGHT" : "GLOWREDDAY", "GLOWREDDAY", false, cg, Mm1RedGlowTint, combinedMainSections, sectionTints);
+                    }
+                }
+                else
+                {
+                    if (showGreen)
+                    {
+                        AppendTrafficLightGlowChunk(tmpl, isNight ? "GREENGLOWNIGHT_H" : "GREENGLOWDAY_H", "GREENGLOWDAY_H", true, cg, null, combinedMainSections, sectionTints);
+                        AppendTrafficLightGlowChunk(tmpl, isNight ? "WALK_NIGHT_H" : "WALK_DAY_H", "WALK_DAY_H", true, cg, null, combinedMainSections, sectionTints);
+                    }
+                    if (showYellow)
+                    {
+                        AppendTrafficLightGlowChunk(tmpl, isNight ? "YELLOWGLOWNIGHT_H" : "YELLOWGLOWDAY_H", "YELLOWGLOWDAY_H", true, cg, null, combinedMainSections, sectionTints);
+                    }
+                    if (showRed)
+                    {
+                        AppendTrafficLightGlowChunk(tmpl, isNight ? "REDGLOWNIGHT_H" : "REDGLOWDAY_H", "REDGLOWDAY_H", true, cg, null, combinedMainSections, sectionTints);
+                    }
+                    if (!showGreen)
+                    {
+                        AppendTrafficLightGlowChunk(tmpl, isNight ? "NOWALK_NIGHT_H" : "NOWALK_DAY_H", "NOWALK_DAY_H", true, cg, null, combinedMainSections, sectionTints);
                     }
                 }
             }
@@ -331,7 +477,8 @@ namespace MM2.Archive
                     pj,
                     forceGlassStyle,
                     out Mesh mainMesh,
-                    out Material[] mainMats))
+                    out Material[] mainMats,
+                    sectionTints))
             {
                 return null;
             }
@@ -433,7 +580,8 @@ namespace MM2.Archive
             int paintjobIndex,
             bool isGlassProp,
             out Mesh mesh,
-            out Material[] materials
+            out Material[] materials,
+            List<Color32?> sectionTintOverrides = null
         )
         {
             mesh = null;
@@ -470,6 +618,11 @@ namespace MM2.Archive
                             TextureName = string.Empty,
                             DiffuseColor = new Color32(220, 220, 220, 255)
                         };
+
+                if (sectionTintOverrides != null && secIdx < sectionTintOverrides.Count && sectionTintOverrides[secIdx].HasValue)
+                {
+                    shaderEntry.DiffuseColor = sectionTintOverrides[secIdx].Value;
+                }
 
                 int baseV = allPos.Count;
                 int vCount = sec.Positions.Count;
@@ -719,6 +872,11 @@ namespace MM2.Archive
 
                     if (isGlowSprite)
                     {
+                        bool useColorTint = string.Equals(texName, "fxltglow", StringComparison.OrdinalIgnoreCase) &&
+                                            (sh.DiffuseColor.r < 250 || sh.DiffuseColor.g < 250 || sh.DiffuseColor.b < 250);
+                        Color glowTint = useColorTint ? (Color)sh.DiffuseColor : Color.white;
+                        baseCol = glowTint;
+
                         mat.SetFloat("_Surface", 1f);
                         mat.SetFloat("_Blend", 0f);
                         mat.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
@@ -729,10 +887,16 @@ namespace MM2.Archive
                         mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
                         mat.SetOverrideTag("RenderType", "Transparent");
                         mat.SetShaderPassEnabled("DepthOnly", false);
+                        mat.SetShaderPassEnabled("ShadowCaster", false);
                         mat.renderQueue = (int)RenderQueue.Transparent;
                         mat.EnableKeyword("_EMISSION");
                         if (mat.HasProperty("_EmissionMap")) mat.SetTexture("_EmissionMap", texInfo.Texture);
-                        if (mat.HasProperty("_EmissionColor")) mat.SetColor("_EmissionColor", new Color(1.35f, 1.35f, 1.35f, 1f));
+                        if (mat.HasProperty("_EmissionColor"))
+                        {
+                            Color em = glowTint * (useColorTint ? 1.55f : 1.35f);
+                            em.a = 1f;
+                            mat.SetColor("_EmissionColor", em);
+                        }
                     }
                     else if (isGlassTex)
                     {
@@ -1020,6 +1184,15 @@ namespace MM2.Archive
         private bool isActivated;
 
         public bool IsActivated => isActivated;
+
+        public void ApplyTrafficLightBundle(MM2BangerMeshBundle newBundle, MeshFilter mf, MeshRenderer mr)
+        {
+            if (newBundle == null || newBundle.SharedMesh == null) return;
+            Bundle = newBundle;
+            variantIndex = newBundle.Variant;
+            if (mf != null) mf.sharedMesh = newBundle.SharedMesh;
+            if (mr != null) mr.sharedMaterials = newBundle.SharedMaterials;
+        }
 
         public void Initialize(
             MM2BangerSpec spec,

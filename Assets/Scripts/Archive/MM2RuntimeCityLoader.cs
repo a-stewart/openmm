@@ -2999,8 +2999,19 @@ namespace MM2.Archive
             ExpandInstFile($"city/{spec.MapName}_ai.inst", GetChunk, bangersRoot.transform, getInstChunk);
             ExpandPropsPathset($"city/{spec.MapName}/props.pathset", useRoomVisibility ? (Func<float, float, RuntimeDistrictChunk>)((_, __) => landmarksChunk) : GetChunk, bangersRoot.transform);
 
+            // Load city AI road graph once to spawn .bai-synchronized traffic lights & stop signs
+            MM2.AI.MM2AiMapData cityAiMap = MM2.AI.MM2AiMapData.Load(spec.MapName, spec.RaceDir, null);
+            var trafficLightMgr = cityRoot.AddComponent<MM2.AI.MM2TrafficLightManager>();
+
             // Spawn procedural sidewalk Bangers (streetlamps, parking meters, mailboxes, trash cans, phone booths, trees, traffic lights)
-            SpawnProceduralSidewalkProps(spec.MapName, roomRoadElements, crosswalkElements, roomPropRules, bangersRoot.transform);
+            SpawnProceduralSidewalkProps(spec.MapName, roomRoadElements, crosswalkElements, roomPropRules, bangersRoot.transform, cityAiMap, trafficLightMgr);
+
+            // Bind any remaining traffic lights placed via .inst or fallback crosswalks and pre-warm signal state bundles
+            if (cityAiMap != null)
+            {
+                trafficLightMgr.BindUnboundTrafficLights(bangersRoot.transform, cityAiMap);
+                trafficLightMgr.Initialize(cityAiMap);
+            }
 
             // Instantiate Unity MeshRenderers and MeshColliders
             Shader urpLit = Shader.Find("Universal Render Pipeline/Lit");
@@ -3478,6 +3489,26 @@ namespace MM2.Archive
             GameObject bangersRoot = new GameObject($"{spec.MapName}_Bangers");
             bangersRoot.transform.SetParent(cityRoot.transform, false);
             ExpandMm1BngFile($"city/{spec.MapName}.bng", GetChunk, bangersRoot.transform);
+
+            // Spawn & synchronize MM1 traffic lights (tplttrafc / tplttrafcdual) from MM1 .bai intersections
+            // (MM1 stop signs tpsstop are already placed in city/<map>.bng, so skip .bai stop sign spawning)
+            MM2.AI.MM2AiMapData mm1AiMap = MM2.AI.MM2AiMapData.Load(spec.MapName, spec.RaceDir, null);
+            if (mm1AiMap != null)
+            {
+                var mm1LightMgr = cityRoot.AddComponent<MM2.AI.MM2TrafficLightManager>();
+                var placedMm1Lights = new List<Vector3>(512);
+                SpawnBaiTrafficControls(
+                    mm1AiMap,
+                    "tplttrafc",
+                    "tplttrafcdual",
+                    placedMm1Lights,
+                    bangersRoot.transform,
+                    mm1LightMgr,
+                    spawnStopSigns: false
+                );
+                mm1LightMgr.BindUnboundTrafficLights(bangersRoot.transform, mm1AiMap);
+                mm1LightMgr.Initialize(mm1AiMap);
+            }
 
             Shader urpLit = Shader.Find("Universal Render Pipeline/Lit");
             if (urpLit == null) urpLit = Shader.Find("Standard");
@@ -5776,7 +5807,9 @@ namespace MM2.Archive
             List<PsdlElement>[] roomRoadElements,
             List<PsdlElement> crosswalkElements,
             byte[] roomPropRules,
-            Transform bangersRoot
+            Transform bangersRoot,
+            MM2.AI.MM2AiMapData cityAiMap = null,
+            MM2.AI.MM2TrafficLightManager trafficLightMgr = null
         )
         {
             if (roomRoadElements == null || roomPropRules == null || bangersRoot == null) return;
@@ -5784,19 +5817,35 @@ namespace MM2.Archive
             Dictionary<string, PropDefEntry> propDefs = ParsePropDefsCsv($"city/{mapName}/propdefs.csv");
             Dictionary<string, List<string>> propRules = ParsePropRulesCsv($"city/{mapName}/proprules.csv");
 
-            ResolveCityTrafficLightModels(mapName, propDefs, out string singleTrafficLightPkg, out string dualTrafficLightPkg, out PropDefEntry trafficLightDef);
+            ResolveCityTrafficLightModels(mapName, propDefs, cityAiMap, out string singleTrafficLightPkg, out string dualTrafficLightPkg, out PropDefEntry trafficLightDef);
 
             var placedTrafficLights = new List<Vector3>(768);
-            SpawnCrosswalkTrafficLights(
-                mapName,
-                crosswalkElements,
+            int baiTrafficLightCount = SpawnBaiTrafficControls(
+                cityAiMap,
                 singleTrafficLightPkg,
                 dualTrafficLightPkg,
                 placedTrafficLights,
-                bangersRoot
+                bangersRoot,
+                trafficLightMgr
             );
 
+            // Fall back to heuristic PSDL crosswalk traffic lights only if the city has no .bai signalized roads
+            bool useFallbackTrafficLights = baiTrafficLightCount == 0;
+            if (useFallbackTrafficLights)
+            {
+                SpawnCrosswalkTrafficLights(
+                    mapName,
+                    crosswalkElements,
+                    singleTrafficLightPkg,
+                    dualTrafficLightPkg,
+                    placedTrafficLights,
+                    bangersRoot
+                );
+            }
+
             if (propDefs.Count == 0 || propRules.Count == 0) return;
+
+            PropDefEntry fallbackCornerLightDef = useFallbackTrafficLights ? trafficLightDef : null;
 
             int nRooms = Math.Min(roomRoadElements.Length, roomPropRules.Length);
             for (int rIdx = 0; rIdx < nRooms; rIdx++)
@@ -5834,7 +5883,7 @@ namespace MM2.Archive
                                 outerOffset: 0,
                                 ruleTypes: leftTypes,
                                 propDefs: propDefs,
-                                trafficLightDef: trafficLightDef,
+                                trafficLightDef: fallbackCornerLightDef,
                                 placedTrafficLights: placedTrafficLights,
                                 roomSeed: rIdx * 31 + e * 7 + 1,
                                 bangersRoot: bangersRoot
@@ -5856,7 +5905,7 @@ namespace MM2.Archive
                                 outerOffset: stride - 1,
                                 ruleTypes: rightTypes,
                                 propDefs: propDefs,
-                                trafficLightDef: trafficLightDef,
+                                trafficLightDef: fallbackCornerLightDef,
                                 placedTrafficLights: placedTrafficLights,
                                 roomSeed: rIdx * 31 + e * 7 + 2,
                                 bangersRoot: bangersRoot
@@ -5867,9 +5916,128 @@ namespace MM2.Archive
             }
         }
 
+        private static int SpawnBaiTrafficControls(
+            MM2.AI.MM2AiMapData aiMap,
+            string singlePkg,
+            string dualPkg,
+            List<Vector3> placedTrafficLights,
+            Transform bangersRoot,
+            MM2.AI.MM2TrafficLightManager trafficLightMgr,
+            bool spawnStopSigns = true
+        )
+        {
+            if (aiMap == null || aiMap.DirectedRoads.Count == 0 || bangersRoot == null) return 0;
+
+            string stopSignPkg = aiMap.DriveOnLeft ? "sp_stop_l" : "sp_stop_f";
+            MM2BangerSpec stopSignSpec = null;
+            if (spawnStopSigns)
+            {
+                if (!MM2BangerSystem.TryGetBangerSpec(stopSignPkg, out stopSignSpec) || stopSignSpec == null)
+                {
+                    stopSignPkg = "sp_stop_f";
+                    MM2BangerSystem.TryGetBangerSpec(stopSignPkg, out stopSignSpec);
+                }
+            }
+
+            int spawnedLights = 0;
+            int spawnedStopSigns = 0;
+
+            for (int i = 0; i < aiMap.DirectedRoads.Count; i++)
+            {
+                MM2.AI.MM2AiMapData.BaiDirectedRoad road = aiMap.DirectedRoads[i];
+                if (road == null || !road.HasAuthoredControlPose) continue;
+                if (!road.HasTrafficLightAtEnd && !road.HasStopSignAtEnd) continue;
+
+                Vector3 origAge = road.ControlPosAge;
+                bool tooClose = false;
+                for (int p = 0; p < placedTrafficLights.Count; p++)
+                {
+                    float dx = placedTrafficLights[p].x - origAge.x;
+                    float dz = placedTrafficLights[p].z - origAge.z;
+                    if (dx * dx + dz * dz < 2.25f)
+                    {
+                        tooClose = true;
+                        break;
+                    }
+                }
+                if (tooClose) continue;
+
+                Vector3 dp = new Vector3(
+                    road.ControlOrientPointAge.x - origAge.x,
+                    0f,
+                    road.ControlOrientPointAge.z - origAge.z);
+                if (dp.sqrMagnitude < 0.0001f) continue;
+
+                Vector3 xaAge = dp.normalized;
+                Vector3 yaAge = Vector3.up;
+                Vector3 zaAge = new Vector3(-xaAge.z, 0f, xaAge.x);
+
+                // Convert Unity approach tangent back to AGE space (-x, y, z) to verify sign/lens facing direction.
+                // Both sp_traflit* lenses and sp_stop_* STOP graphics face local +Z (zaAge), which must point
+                // opposite to approaching traffic (dot(zaAge, roadDirAge) < 0).
+                Vector3 roadDirAge = new Vector3(-road.EndTangent.x, 0f, road.EndTangent.z);
+                if (roadDirAge.sqrMagnitude > 0.0001f)
+                {
+                    roadDirAge.Normalize();
+                }
+
+                if (road.HasTrafficLightAtEnd)
+                {
+                    if (roadDirAge.sqrMagnitude > 0.0001f && Vector3.Dot(zaAge, roadDirAge) > 0.5f)
+                    {
+                        xaAge = -xaAge;
+                        zaAge = -zaAge;
+                    }
+
+                    string pkgName = road.LaneCount >= 2 ? dualPkg : singlePkg;
+                    if (string.IsNullOrEmpty(pkgName)) pkgName = singlePkg;
+
+                    if (MM2BangerSystem.TryGetBangerSpec(pkgName, out MM2BangerSpec spec) &&
+                        spec != null && !spec.IsImmovableObstacle)
+                    {
+                        GameObject go = MM2BangerSystem.SpawnBangerProp(bangersRoot, pkgName, 0, spec, xaAge, yaAge, zaAge, origAge);
+                        if (go != null)
+                        {
+                            placedTrafficLights.Add(origAge);
+                            spawnedLights++;
+
+                            if (trafficLightMgr != null &&
+                                aiMap.IntersectionById.TryGetValue(road.EndIntersectionId, out MM2.AI.MM2AiMapData.BaiIntersection inter))
+                            {
+                                int phaseGroup = inter.GetPhaseGroup(road);
+                                trafficLightMgr.RegisterTrafficLight(go, pkgName, spec, inter.Id, phaseGroup);
+                            }
+                        }
+                    }
+                }
+                else if (road.HasStopSignAtEnd && stopSignSpec != null && !stopSignSpec.IsImmovableObstacle)
+                {
+                    if (roadDirAge.sqrMagnitude > 0.0001f && Vector3.Dot(zaAge, roadDirAge) > 0f)
+                    {
+                        xaAge = -xaAge;
+                        zaAge = -zaAge;
+                    }
+
+                    GameObject go = MM2BangerSystem.SpawnBangerProp(bangersRoot, stopSignPkg, 0, stopSignSpec, xaAge, yaAge, zaAge, origAge);
+                    if (go != null)
+                    {
+                        placedTrafficLights.Add(origAge);
+                        spawnedStopSigns++;
+                    }
+                }
+            }
+
+            if (spawnedLights > 0 || spawnedStopSigns > 0)
+            {
+                Debug.Log($"[MM2RuntimeCityLoader] Spawned {spawnedLights} .bai-synchronized traffic lights and {spawnedStopSigns} stop signs.");
+            }
+            return spawnedLights;
+        }
+
         private static void ResolveCityTrafficLightModels(
             string mapName,
             Dictionary<string, PropDefEntry> propDefs,
+            MM2.AI.MM2AiMapData cityAiMap,
             out string singlePkg,
             out string dualPkg,
             out PropDefEntry combinedDef
@@ -5879,7 +6047,23 @@ namespace MM2.Archive
             dualPkg = null;
             combinedDef = new PropDefEntry { Name = "trafficlight" };
 
-            if (propDefs != null)
+            if (cityAiMap != null && !string.IsNullOrEmpty(cityAiMap.TrafficLightSinglePkg) &&
+                MM2BangerSystem.TryGetBangerSpec(cityAiMap.TrafficLightSinglePkg, out _))
+            {
+                singlePkg = cityAiMap.TrafficLightSinglePkg;
+                combinedDef.PkgFiles.Add(singlePkg);
+                if (!string.IsNullOrEmpty(cityAiMap.TrafficLightDualPkg) &&
+                    MM2BangerSystem.TryGetBangerSpec(cityAiMap.TrafficLightDualPkg, out _))
+                {
+                    dualPkg = cityAiMap.TrafficLightDualPkg;
+                    if (!string.Equals(dualPkg, singlePkg, StringComparison.OrdinalIgnoreCase))
+                    {
+                        combinedDef.PkgFiles.Add(dualPkg);
+                    }
+                }
+            }
+
+            if (string.IsNullOrEmpty(singlePkg) && propDefs != null)
             {
                 if (propDefs.TryGetValue("trafficlight1", out PropDefEntry tl1) && tl1 != null && tl1.PkgFiles.Count > 0)
                 {
@@ -5901,9 +6085,10 @@ namespace MM2.Archive
 
             if (string.IsNullOrEmpty(singlePkg))
             {
-                bool isLondon = string.Equals(mapName, "london", StringComparison.OrdinalIgnoreCase);
-                singlePkg = isLondon ? "sp_traflitsingle_ped_l" : "sp_traflitsingle_f";
-                dualPkg = isLondon ? "sp_traflitsingle_corner_l" : "sp_traflitdual_f";
+                bool isLeftHand = (cityAiMap != null && cityAiMap.DriveOnLeft) ||
+                                  string.Equals(mapName, "london", StringComparison.OrdinalIgnoreCase);
+                singlePkg = isLeftHand ? "sp_traflitsingle_ped_l" : "sp_traflitsingle_f";
+                dualPkg = isLeftHand ? "sp_traflitsingle_corner_l" : "sp_traflitdual_f";
                 combinedDef.PkgFiles.Add(singlePkg);
                 combinedDef.PkgFiles.Add(dualPkg);
             }
@@ -7922,9 +8107,26 @@ namespace MM2.Archive
         private float stateTimer;
         private float elapsedSinceReset;
         private float currentPitchDeg;
+        private float vesselPassageHoldUntilTime;
+        private float vesselPassageHoldElapsed;
 
         private AudioSource bellAudioSource;
         private AudioSource moveAudioSource;
+
+        public static IReadOnlyList<MM2DrawbridgeGroup> ActiveBridgeList => ActiveBridges;
+        public Vector3 BridgeCenter => bridgeCenter;
+        public float OpenRatio01 => maxPitchDeg > 0.01f ? Mathf.Clamp01(currentPitchDeg / maxPitchDeg) : 0f;
+        public bool CanOpenAutomatically => schedule.Mode == MM2DrawbridgeMode.Timed;
+        public bool IsOpenForVesselPassage => state == BridgeCycleState.OpenHold || OpenRatio01 >= 0.72f;
+
+        /// <summary>
+        /// Briefly holds an already-open drawbridge span in <see cref="BridgeCycleState.OpenHold"/>
+        /// while a river vessel is actively clearing underneath so the leaves never lower onto the hull.
+        /// </summary>
+        public void NotifyVesselPassingThrough()
+        {
+            vesselPassageHoldUntilTime = Time.time + 0.5f;
+        }
 
         private void OnEnable()
         {
@@ -8007,6 +8209,8 @@ namespace MM2.Archive
         {
             elapsedSinceReset = 0f;
             stateTimer = Mathf.Max(0f, schedule.InitialTimerSeconds);
+            vesselPassageHoldUntilTime = 0f;
+            vesselPassageHoldElapsed = 0f;
 
             if (schedule.Mode == MM2DrawbridgeMode.AlwaysOpen)
             {
@@ -8238,10 +8442,19 @@ namespace MM2.Archive
                 {
                     currentPitchDeg = maxPitchDeg;
                     UpdateBridgeAudio(playBell: false, playMove: false);
-                    stateTimer += dt;
-                    if (stateTimer >= schedule.UpIntervalSeconds)
+                    bool holdingForVessel = Time.time < vesselPassageHoldUntilTime && vesselPassageHoldElapsed < 8.0f;
+                    if (holdingForVessel)
                     {
-                        BeginClosingSequence();
+                        vesselPassageHoldElapsed += dt;
+                    }
+                    else
+                    {
+                        stateTimer += dt;
+                        if (stateTimer >= schedule.UpIntervalSeconds)
+                        {
+                            vesselPassageHoldElapsed = 0f;
+                            BeginClosingSequence();
+                        }
                     }
                     break;
                 }

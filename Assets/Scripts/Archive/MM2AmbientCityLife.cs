@@ -276,7 +276,9 @@ namespace MM2.Archive
                     rollAmplitudeDeg: 1.8f,
                     phaseOffset: phaseOffset,
                     enableFerryAudio: i == 0,
-                    forceOpenPingPong: true);
+                    forceOpenPingPong: true,
+                    waitForDrawbridges: true,
+                    vesselHalfLength: Mathf.Max(3.5f, b.extents.z));
                 spawned++;
             }
 
@@ -625,12 +627,17 @@ namespace MM2.Archive
     /// </summary>
     public sealed class MM2MaritimeVessel : MonoBehaviour
     {
+        private static readonly List<MM2MaritimeVessel> ActiveRiverVessels = new List<MM2MaritimeVessel>(8);
+
         private Vector3[] waypoints;
         private float speedMs = 4f;
+        private float currentSpeedMs = 4f;
         private float bobAmp = 0.2f;
         private float rollAmpDeg = 3f;
         private float phase;
         private bool closedLoop;
+        private bool waitForDrawbridges;
+        private float halfLength = 6f;
         private int currentSeg;
         private float segProgress;
         private int direction = 1;
@@ -641,6 +648,16 @@ namespace MM2.Archive
         private AudioClip hornClip;
         private float nextHornTime;
 
+        private void OnDisable()
+        {
+            ActiveRiverVessels.Remove(this);
+        }
+
+        private void OnDestroy()
+        {
+            ActiveRiverVessels.Remove(this);
+        }
+
         public void Initialize(
             Vector3[] points,
             float cruiseSpeedMs,
@@ -648,13 +665,23 @@ namespace MM2.Archive
             float rollAmplitudeDeg,
             float phaseOffset,
             bool enableFerryAudio,
-            bool forceOpenPingPong = false)
+            bool forceOpenPingPong = false,
+            bool waitForDrawbridges = false,
+            float vesselHalfLength = 6f)
         {
             waypoints = points;
             speedMs = Mathf.Max(0.5f, cruiseSpeedMs);
+            currentSpeedMs = speedMs;
             bobAmp = bobAmplitude;
             rollAmpDeg = rollAmplitudeDeg;
             phase = phaseOffset;
+            this.waitForDrawbridges = waitForDrawbridges;
+            halfLength = Mathf.Clamp(vesselHalfLength, 2.5f, 22f);
+
+            if (waitForDrawbridges && !ActiveRiverVessels.Contains(this))
+            {
+                ActiveRiverVessels.Add(this);
+            }
 
             if (waypoints == null || waypoints.Length < 2) return;
 
@@ -714,34 +741,54 @@ namespace MM2.Archive
         {
             if (waypoints == null || waypoints.Length < 2) return;
 
+            float dt = Time.deltaTime;
             int nextIdx = GetNextIndex(currentSeg, direction);
             Vector3 from = waypoints[currentSeg];
             Vector3 to = waypoints[nextIdx];
             float segLen = Mathf.Max(0.25f, Vector3.Distance(from, to));
 
-            segProgress += (speedMs * Time.deltaTime) / segLen;
-            while (segProgress >= 1f)
+            Vector3 curPos = Vector3.Lerp(from, to, segProgress);
+            Vector3 flatDir = to - from;
+            flatDir.y = 0f;
+            Vector3 travelDir = flatDir.sqrMagnitude > 0.001f
+                ? flatDir.normalized
+                : new Vector3(Mathf.Sin(currentYawDeg * Mathf.Deg2Rad), 0f, Mathf.Cos(currentYawDeg * Mathf.Deg2Rad));
+
+            float targetSpeedMs = speedMs;
+            if (waitForDrawbridges)
             {
-                segProgress -= 1f;
-                currentSeg = nextIdx;
-                if (!closedLoop)
+                targetSpeedMs = ComputeDrawbridgeLimitedSpeed(curPos, travelDir, speedMs);
+            }
+
+            float accelRate = targetSpeedMs < currentSpeedMs ? 2.6f : 1.8f;
+            currentSpeedMs = Mathf.MoveTowards(currentSpeedMs, targetSpeedMs, accelRate * dt);
+
+            if (currentSpeedMs > 0.001f)
+            {
+                segProgress += (currentSpeedMs * dt) / segLen;
+                while (segProgress >= 1f)
                 {
-                    if (currentSeg >= waypoints.Length - 1) direction = -1;
-                    else if (currentSeg <= 0) direction = 1;
+                    segProgress -= 1f;
+                    currentSeg = nextIdx;
+                    if (!closedLoop)
+                    {
+                        if (currentSeg >= waypoints.Length - 1) direction = -1;
+                        else if (currentSeg <= 0) direction = 1;
+                    }
+                    nextIdx = GetNextIndex(currentSeg, direction);
+                    from = waypoints[currentSeg];
+                    to = waypoints[nextIdx];
+                    segLen = Mathf.Max(0.25f, Vector3.Distance(from, to));
                 }
-                nextIdx = GetNextIndex(currentSeg, direction);
-                from = waypoints[currentSeg];
-                to = waypoints[nextIdx];
-                segLen = Mathf.Max(0.25f, Vector3.Distance(from, to));
             }
 
             Vector3 basePos = Vector3.Lerp(from, to, segProgress);
-            Vector3 flatDir = to - from;
+            flatDir = to - from;
             flatDir.y = 0f;
-            if (flatDir.sqrMagnitude > 0.001f)
+            if (flatDir.sqrMagnitude > 0.001f && currentSpeedMs > 0.15f)
             {
                 float targetYaw = Mathf.Atan2(flatDir.x, flatDir.z) * Mathf.Rad2Deg;
-                currentYawDeg = Mathf.MoveTowardsAngle(currentYawDeg, targetYaw, 26f * Time.deltaTime);
+                currentYawDeg = Mathf.MoveTowardsAngle(currentYawDeg, targetYaw, 26f * dt);
             }
 
             float t = Time.time + phase;
@@ -757,6 +804,93 @@ namespace MM2.Archive
                 nextHornTime = Time.time + UnityEngine.Random.Range(28f, 65f);
                 hornAudio.PlayOneShot(hornClip, 0.45f);
             }
+        }
+
+        private float ComputeDrawbridgeLimitedSpeed(Vector3 curPos, Vector3 travelDir, float desiredSpeed)
+        {
+            float limited = desiredSpeed;
+
+            // 1. Check Chicago drawbridges ahead along the river channel
+            IReadOnlyList<MM2DrawbridgeGroup> bridges = MM2DrawbridgeGroup.ActiveBridgeList;
+            if (bridges != null)
+            {
+                float passClearance = halfLength + 12f;
+                float stopMargin = halfLength + 16f;
+                float lookAheadDist = halfLength + 48f;
+
+                for (int i = 0; i < bridges.Count; i++)
+                {
+                    MM2DrawbridgeGroup bridge = bridges[i];
+                    if (bridge == null) continue;
+
+                    Vector3 bc = bridge.BridgeCenter;
+                    float dx = bc.x - curPos.x;
+                    float dz = bc.z - curPos.z;
+                    float distSq = dx * dx + dz * dz;
+                    if (distSq > (lookAheadDist + 28f) * (lookAheadDist + 28f)) continue;
+
+                    float fwdDist = dx * travelDir.x + dz * travelDir.z;
+                    float latSq = distSq - fwdDist * fwdDist;
+                    if (latSq > 28f * 28f) continue;
+
+                    // Already crossing underneath an open span: keep moving and ask bridge to hold open until stern clears
+                    if (Mathf.Abs(fwdDist) <= passClearance)
+                    {
+                        if (bridge.IsOpenForVesselPassage)
+                        {
+                            bridge.NotifyVesselPassingThrough();
+                        }
+                        continue;
+                    }
+
+                    // Approaching a closed timed drawbridge ahead: decelerate smoothly and hold station before the span
+                    if (fwdDist > passClearance && fwdDist < lookAheadDist &&
+                        bridge.CanOpenAutomatically && !bridge.IsOpenForVesselPassage)
+                    {
+                        float distToStopLine = fwdDist - stopMargin;
+                        if (distToStopLine <= 0.5f)
+                        {
+                            return 0f;
+                        }
+                        float approachSpeed = Mathf.Sqrt(2f * 1.4f * distToStopLine);
+                        if (approachSpeed < limited)
+                        {
+                            limited = approachSpeed;
+                        }
+                    }
+                }
+            }
+
+            // 2. Also hold behind another river vessel waiting ahead in the same direction
+            for (int i = 0; i < ActiveRiverVessels.Count; i++)
+            {
+                MM2MaritimeVessel other = ActiveRiverVessels[i];
+                if (other == null || other == this) continue;
+                if (other.direction != direction) continue;
+
+                Vector3 op = other.transform.position;
+                float dx = op.x - curPos.x;
+                float dz = op.z - curPos.z;
+                float fwdDist = dx * travelDir.x + dz * travelDir.z;
+                float minSpacing = halfLength + other.halfLength + 10f;
+                if (fwdDist <= 0f || fwdDist > minSpacing + 24f) continue;
+
+                float latSq = (dx * dx + dz * dz) - fwdDist * fwdDist;
+                if (latSq > 18f * 18f) continue;
+
+                float gap = fwdDist - minSpacing;
+                if (gap <= 0.5f)
+                {
+                    return 0f;
+                }
+                float followSpeed = Mathf.Max(other.currentSpeedMs, Mathf.Sqrt(2f * 1.4f * gap));
+                if (followSpeed < limited)
+                {
+                    limited = followSpeed;
+                }
+            }
+
+            return limited;
         }
 
         private int GetNextIndex(int index, int dir)

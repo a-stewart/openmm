@@ -1145,6 +1145,10 @@ namespace MM2.UI
             }
 
             currentAiMap = MM2AiMapData.Load(mapName, raceDir, raceStem);
+            if (MM2TrafficLightManager.Instance != null)
+            {
+                MM2TrafficLightManager.Instance.SyncAiMap(currentAiMap);
+            }
 
             if (string.Equals(raceType, "CrashCourse", StringComparison.OrdinalIgnoreCase) && activeCrashLesson != null)
             {

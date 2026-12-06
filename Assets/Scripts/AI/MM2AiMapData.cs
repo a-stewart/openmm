@@ -73,6 +73,9 @@ namespace MM2.AI
             public bool HasTrafficLightAtEnd;
             public bool HasStopSignAtEnd;
             public float StopDistAtEnd;
+            public bool HasAuthoredControlPose;
+            public Vector3 ControlPosAge;
+            public Vector3 ControlOrientPointAge;
             public bool IsDividedOrFreeway;
             public bool IsOneWay;
             public bool IsContraflowForRacing;
@@ -157,7 +160,8 @@ namespace MM2.AI
         {
             Green,
             Yellow,
-            Red
+            Red,
+            RedYellow
         }
 
         public class BaiSidewalkStrip
@@ -316,6 +320,12 @@ namespace MM2.AI
 
         public class BaiIntersection
         {
+            public const float LightCycleDuration = 22f;
+            public const float LightHalfCycleDuration = 11f;
+            public const float LightGreenDuration = 7.8f;
+            public const float LightYellowDuration = 2.2f;
+            public const float LightRedYellowPreGreenDuration = 1.0f;
+
             public int Id;
             public short RoomId;
             public Vector3 Center;
@@ -324,44 +334,117 @@ namespace MM2.AI
             public List<BaiDirectedRoad> OutgoingRoads = new List<BaiDirectedRoad>();
             public List<BaiDirectedRoad> RaceOutgoingRoads = new List<BaiDirectedRoad>();
             public float LightCycleOffset;
+            public Vector3 PrimaryAxis = Vector3.forward;
+            public bool HasTrafficLights;
+
+            /// <summary>
+            /// Computes a deterministic principal horizontal street axis for this intersection so
+            /// opposite approaches along the same street share phase group 0 and cross streets share
+            /// phase group 1 (even at diagonal intersections such as London's junctions).
+            /// </summary>
+            public void FinalizeSignalAxis()
+            {
+                BaiDirectedRoad bestSignalRoad = null;
+                BaiDirectedRoad bestAnyRoad = null;
+
+                for (int i = 0; i < IncomingRoads.Count; i++)
+                {
+                    BaiDirectedRoad road = IncomingRoads[i];
+                    if (road == null) continue;
+
+                    if (bestAnyRoad == null ||
+                        road.PathId < bestAnyRoad.PathId ||
+                        (road.PathId == bestAnyRoad.PathId && road.RoadIndex < bestAnyRoad.RoadIndex))
+                    {
+                        bestAnyRoad = road;
+                    }
+
+                    if (road.HasTrafficLightAtEnd)
+                    {
+                        HasTrafficLights = true;
+                        if (bestSignalRoad == null ||
+                            road.PathId < bestSignalRoad.PathId ||
+                            (road.PathId == bestSignalRoad.PathId && road.RoadIndex < bestSignalRoad.RoadIndex))
+                        {
+                            bestSignalRoad = road;
+                        }
+                    }
+                }
+
+                BaiDirectedRoad refRoad = bestSignalRoad ?? bestAnyRoad;
+                if (refRoad != null)
+                {
+                    Vector3 axis = new Vector3(refRoad.EndTangent.x, 0f, refRoad.EndTangent.z);
+                    if (axis.sqrMagnitude > 0.0001f)
+                    {
+                        PrimaryAxis = axis.normalized;
+                        return;
+                    }
+                }
+
+                PrimaryAxis = Vector3.forward;
+            }
+
+            public int GetPhaseGroup(BaiDirectedRoad incomingRoad)
+            {
+                if (incomingRoad == null) return 0;
+                return GetPhaseGroupForApproachDirection(incomingRoad.EndTangent);
+            }
+
+            public int GetPhaseGroupForApproachDirection(Vector3 approachDir)
+            {
+                Vector3 flat = new Vector3(approachDir.x, 0f, approachDir.z);
+                if (flat.sqrMagnitude < 0.0001f) return 0;
+                flat.Normalize();
+                // Within +/-45 degrees of PrimaryAxis -> Group 0; perpendicular street -> Group 1
+                return Mathf.Abs(Vector3.Dot(flat, PrimaryAxis)) >= 0.70710678f ? 0 : 1;
+            }
+
+            /// <summary>
+            /// Evaluates the traffic light state for a phase group (0 = primary street axis, 1 = cross street).
+            /// Alternates on a 22-second cycle (7.8s green, 2.2s yellow, 1.0s all-red clearance, 11.0s red),
+            /// with an optional 1.0s Red+Amber pre-green cue for left-hand/UK intersections.
+            /// </summary>
+            public TrafficLightPhase GetLightPhaseForGroup(int phaseGroup, float worldTime, bool useRedYellowPreGreen = false)
+            {
+                float groupOffset = (phaseGroup & 1) == 0 ? 0f : LightHalfCycleDuration;
+                float phaseTime = (worldTime + LightCycleOffset + groupOffset) % LightCycleDuration;
+                if (phaseTime < 0f) phaseTime += LightCycleDuration;
+
+                if (phaseTime < LightGreenDuration)
+                {
+                    return TrafficLightPhase.Green;
+                }
+                if (phaseTime < LightGreenDuration + LightYellowDuration)
+                {
+                    return TrafficLightPhase.Yellow;
+                }
+                if (useRedYellowPreGreen && phaseTime >= LightCycleDuration - LightRedYellowPreGreenDuration)
+                {
+                    return TrafficLightPhase.RedYellow;
+                }
+                return TrafficLightPhase.Red;
+            }
 
             /// <summary>
             /// Evaluates the traffic light state for an incoming road at this intersection.
-            /// Perpendicular road axes alternate on a 20-second cycle (8s green, 2s yellow, 10s red).
             /// </summary>
-            public TrafficLightPhase GetLightPhase(BaiDirectedRoad incomingRoad, float worldTime)
+            public TrafficLightPhase GetLightPhase(BaiDirectedRoad incomingRoad, float worldTime, bool useRedYellowPreGreen = false)
             {
                 if (incomingRoad == null || !incomingRoad.HasTrafficLightAtEnd)
                 {
                     return TrafficLightPhase.Green;
                 }
 
-                // Group incoming roads into roughly North-South vs East-West axes using their end tangent
-                Vector3 dir = incomingRoad.EndTangent;
-                bool isNorthSouthGroup = Mathf.Abs(dir.z) >= Mathf.Abs(dir.x);
-
-                const float cycleDuration = 20f;
-                const float halfCycle = 10f;
-                const float greenDuration = 7.8f;
-
-                float phaseTime = (worldTime + LightCycleOffset + (isNorthSouthGroup ? 0f : halfCycle)) % cycleDuration;
-                if (phaseTime < 0f) phaseTime += cycleDuration;
-
-                if (phaseTime < greenDuration)
-                {
-                    return TrafficLightPhase.Green;
-                }
-                if (phaseTime < halfCycle)
-                {
-                    return TrafficLightPhase.Yellow;
-                }
-                return TrafficLightPhase.Red;
+                return GetLightPhaseForGroup(GetPhaseGroup(incomingRoad), worldTime, useRedYellowPreGreen);
             }
         }
 
         public string CityName { get; private set; }
         public float DefaultSpeedLimit { get; private set; } = 15f;
         public bool DriveOnLeft { get; private set; }
+        public string TrafficLightSinglePkg { get; private set; }
+        public string TrafficLightDualPkg { get; private set; }
         public List<AmbientTypeEntry> AmbientTypes { get; } = new List<AmbientTypeEntry>();
         public Dictionary<int, RoadExceptionEntry> RoadExceptions { get; } = new Dictionary<int, RoadExceptionEntry>();
         public List<PoliceSpawnDefinition> PoliceSpawns { get; } = new List<PoliceSpawnDefinition>();
@@ -590,6 +673,23 @@ namespace MM2.AI
                             });
                         }
                         k++;
+                    }
+                }
+                else if (line.Equals("[Traffic Lights]", StringComparison.OrdinalIgnoreCase))
+                {
+                    while (i < lines.Length)
+                    {
+                        string valLine = StripComment(lines[i]).Trim();
+                        i++;
+                        if (string.IsNullOrEmpty(valLine)) continue;
+                        if (valLine.StartsWith("[")) { i--; break; }
+                        string[] parts = valLine.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                        if (parts.Length >= 1)
+                        {
+                            TrafficLightSinglePkg = parts[0].Trim().ToLowerInvariant();
+                            TrafficLightDualPkg = (parts.Length >= 2 ? parts[1] : parts[0]).Trim().ToLowerInvariant();
+                        }
+                        break;
                     }
                 }
             }
@@ -968,18 +1068,20 @@ namespace MM2.AI
 
                 // --- End 0: Sink Intersection (reached at end of Side 1 / start of Side 0) ---
                 int sinkIntersectionId = BitConverter.ToInt32(data, pos);
-                short sinkWaitType = BitConverter.ToInt16(data, pos + 4);
                 short sinkLightType = BitConverter.ToInt16(data, pos + 6);
                 short sinkBlocked = BitConverter.ToInt16(data, pos + 8);
                 float sinkStopDist = BitConverter.ToSingle(data, pos + 10);
-                pos += 38; // 14 bytes + 2 * 12-byte stopLine vectors
+                Vector3 sinkControlPosAge = ReadRawAgeVector3(data, pos + 14);
+                Vector3 sinkControlOrientAge = ReadRawAgeVector3(data, pos + 26);
+                pos += 38; // 14 bytes + 2 * 12-byte authored traffic light / stop sign pose vectors (vA, vB)
 
                 // --- End 1: Source Intersection (reached at end of Side 0 / start of Side 1) ---
                 int sourceIntersectionId = BitConverter.ToInt32(data, pos);
-                short sourceWaitType = BitConverter.ToInt16(data, pos + 4);
                 short sourceLightType = BitConverter.ToInt16(data, pos + 6);
                 short sourceBlocked = BitConverter.ToInt16(data, pos + 8);
                 float sourceStopDist = BitConverter.ToSingle(data, pos + 10);
+                Vector3 sourceControlPosAge = ReadRawAgeVector3(data, pos + 14);
+                Vector3 sourceControlOrientAge = ReadRawAgeVector3(data, pos + 26);
                 pos += 38;
 
                 if (nSec < 2) continue;
@@ -1044,7 +1146,7 @@ namespace MM2.AI
                             effectiveSpeed,
                             sidewalkFlag1 == 3 ? 0f : densityMult,
                             sinkLightType == 1,
-                            sinkWaitType != 0 && sinkLightType == 0,
+                            sinkLightType == 0,
                             sinkStopDist,
                             isDivided,
                             !isTwoWay,
@@ -1052,6 +1154,7 @@ namespace MM2.AI
                             upNormals,
                             psdlIds
                         );
+                        AssignAuthoredControlPose(road1, sinkControlPosAge, sinkControlOrientAge);
                         if (road1.TotalLength > 0.5f)
                         {
                             DirectedRoads.Add(road1);
@@ -1118,7 +1221,7 @@ namespace MM2.AI
                             effectiveSpeed,
                             sidewalkFlag0 == 3 ? 0f : densityMult,
                             sourceLightType == 1,
-                            sourceWaitType != 0 && sourceLightType == 0,
+                            sourceLightType == 0,
                             sourceStopDist,
                             isDivided,
                             !isTwoWay,
@@ -1126,6 +1229,7 @@ namespace MM2.AI
                             reversedNormals,
                             psdlIds
                         );
+                        AssignAuthoredControlPose(road0, sourceControlPosAge, sourceControlOrientAge);
                         if (road0.TotalLength > 0.5f)
                         {
                             DirectedRoads.Add(road0);
@@ -1212,7 +1316,7 @@ namespace MM2.AI
                     RoomId = roomId,
                     Center = center,
                     ConnectedPathIds = connPaths,
-                    LightCycleOffset = (intId * 3.7f) % 20f
+                    LightCycleOffset = (intId * 3.7f) % BaiIntersection.LightCycleDuration
                 };
 
                 Intersections.Add(intersection);
@@ -1231,6 +1335,11 @@ namespace MM2.AI
                 {
                     endInt.IncomingRoads.Add(road);
                 }
+            }
+
+            for (int i = 0; i < Intersections.Count; i++)
+            {
+                Intersections[i].FinalizeSignalAxis();
             }
 
             for (int r = 0; r < RaceDirectedRoads.Count; r++)
@@ -1309,7 +1418,15 @@ namespace MM2.AI
                     ? ReadVector3Array(data, upOff, nSec)
                     : new Vector3[nSec];
 
-                pos += recordSize;
+                int recordEnd = pos + recordSize;
+                Vector3 mm1ControlPosAge = (recordSize >= 84 && recordEnd <= data.Length)
+                    ? ReadRawAgeVector3(data, recordEnd - 84)
+                    : Vector3.zero;
+                Vector3 mm1ControlOrientAge = (recordSize >= 72 && recordEnd <= data.Length)
+                    ? ReadRawAgeVector3(data, recordEnd - 72)
+                    : Vector3.zero;
+
+                pos = recordEnd;
 
                 PathFlagsById[pathId] = 0;
                 if (nSec < 2 || drivingLanes == null || drivingLanes.Length == 0) continue;
@@ -1409,6 +1526,7 @@ namespace MM2.AI
                     Array.Empty<short>()
                 );
                 road.TwinPathId = twinPathId;
+                AssignAuthoredControlPose(road, mm1ControlPosAge, mm1ControlOrientAge);
 
                 if (road.TotalLength > 0.5f)
                 {
@@ -1533,7 +1651,7 @@ namespace MM2.AI
                     RoomId = 0,
                     Center = sumPosByInt[intId] / countByInt[intId],
                     ConnectedPathIds = connPathsByInt[intId].ToArray(),
-                    LightCycleOffset = (intId * 3.7f) % 20f
+                    LightCycleOffset = (intId * 3.7f) % BaiIntersection.LightCycleDuration
                 };
 
                 Intersections.Add(intersection);
@@ -1551,6 +1669,11 @@ namespace MM2.AI
                 {
                     endInt.IncomingRoads.Add(road);
                 }
+            }
+
+            for (int i = 0; i < Intersections.Count; i++)
+            {
+                Intersections[i].FinalizeSignalAxis();
             }
 
             for (int r = 0; r < RaceDirectedRoads.Count; r++)
@@ -1780,6 +1903,37 @@ namespace MM2.AI
             float y = BitConverter.ToSingle(data, offset + 4);
             float z = BitConverter.ToSingle(data, offset + 8);
             return new Vector3(-x, y, z);
+        }
+
+        private static Vector3 ReadRawAgeVector3(byte[] data, int offset)
+        {
+            float x = BitConverter.ToSingle(data, offset);
+            float y = BitConverter.ToSingle(data, offset + 4);
+            float z = BitConverter.ToSingle(data, offset + 8);
+            return new Vector3(x, y, z);
+        }
+
+        private static void AssignAuthoredControlPose(BaiDirectedRoad road, Vector3 posAge, Vector3 orientAge)
+        {
+            if (road == null) return;
+            if (float.IsNaN(posAge.x) || float.IsNaN(posAge.y) || float.IsNaN(posAge.z) ||
+                float.IsInfinity(posAge.x) || float.IsInfinity(posAge.y) || float.IsInfinity(posAge.z) ||
+                float.IsNaN(orientAge.x) || float.IsNaN(orientAge.y) || float.IsNaN(orientAge.z) ||
+                float.IsInfinity(orientAge.x) || float.IsInfinity(orientAge.y) || float.IsInfinity(orientAge.z))
+            {
+                return;
+            }
+
+            bool hasNonZeroPos = (posAge.x * posAge.x + posAge.z * posAge.z) > 0.01f;
+            float dx = orientAge.x - posAge.x;
+            float dz = orientAge.z - posAge.z;
+            float orientSq = dx * dx + dz * dz;
+            if (hasNonZeroPos && orientSq > 0.01f && orientSq < 25f)
+            {
+                road.HasAuthoredControlPose = true;
+                road.ControlPosAge = posAge;
+                road.ControlOrientPointAge = orientAge;
+            }
         }
 
         /// <summary>

@@ -490,8 +490,9 @@ namespace MM2.AI
                     if (agent.CurrentRoad.HasTrafficLightAtEnd &&
                         aiMap.IntersectionById.TryGetValue(agent.CurrentRoad.EndIntersectionId, out MM2AiMapData.BaiIntersection inter))
                     {
-                        MM2AiMapData.TrafficLightPhase phase = inter.GetLightPhase(agent.CurrentRoad, worldTime);
+                        MM2AiMapData.TrafficLightPhase phase = inter.GetLightPhase(agent.CurrentRoad, worldTime, aiMap.DriveOnLeft);
                         if (phase == MM2AiMapData.TrafficLightPhase.Red ||
+                            phase == MM2AiMapData.TrafficLightPhase.RedYellow ||
                             (phase == MM2AiMapData.TrafficLightPhase.Yellow && distToStopLine > 4.5f))
                         {
                             if (distToStopLine <= 0.8f)
