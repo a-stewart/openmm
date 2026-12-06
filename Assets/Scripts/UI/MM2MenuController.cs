@@ -235,7 +235,7 @@ namespace MM2.UI
         public int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
         public int TrafficSpawnDistance = 48; // Min spawn distance in meters (48 = 1.0x default; scales max/despawn & density proportionally)
         public bool AvoidLineOfSightTrafficSpawns = true; // Avoid spawning or despawning ambient/patrol vehicles inside unobstructed camera sightlines
-        public int InputDevice = 0; // 0 = Keyboard, 1 = Controller, 2 = Racing Wheel
+        public int InputDevice = 0; // 0 = Auto (Keyboard + Controller), 1 = Legacy Controller alias (Auto), 2 = Racing Wheel
         public int WheelSensitivity = 0; // 0 = Standard (1:1), 1 = Medium (1.5x), 2 = High (2.2x)
         public int SteeringSensitivity = 50; // 0..100 (50 = 1.0x default)
         public int ControllerDeadZone = 20;  // 0..100 (20 = default deadzone)
@@ -332,11 +332,11 @@ namespace MM2.UI
         {
             return GetTrafficMaxSpawnDist() * (145f / 195f);
         }
-        public static int InputDevice = 0; // 0 = Keyboard, 1 = Controller, 2 = Racing Wheel
+        public static int InputDevice = 0; // 0 = Auto (Keyboard + Controller), 2 = Racing Wheel (legacy 1 maps to 0)
         public static int WheelSensitivity = 0; // 0 = Standard (1:1), 1 = Medium (1.5x), 2 = High (2.2x)
         public static int SteeringSensitivity = 50; // 0..100 (50 = 1.0x default)
         public static int ControllerDeadZone = 20;  // 0..100 (20 = default deadzone)
-        public static bool IsControllerEnabled => InputDevice == 1;
+        public static bool IsControllerEnabled => InputDevice != 2;
         public static bool IsWheelEnabled => InputDevice == 2;
         public static int SavedDisplayIndex = -1;
         public static string SavedDisplayName = "";
@@ -449,6 +449,7 @@ namespace MM2.UI
                             : DefaultTrafficSpawnDistance;
                         AvoidLineOfSightTrafficSpawns = data.AvoidLineOfSightTrafficSpawns;
                         InputDevice = Mathf.Clamp(data.InputDevice, 0, 2);
+                        if (InputDevice == 1) InputDevice = 0; // Legacy "Controller" mode is now automatic alongside Keyboard
                         WheelSensitivity = Mathf.Clamp(data.WheelSensitivity, 0, 2);
                         SteeringSensitivity = Mathf.Clamp(data.SteeringSensitivity, 0, 100);
                         ControllerDeadZone = Mathf.Clamp(data.ControllerDeadZone, 0, 100);
@@ -1063,9 +1064,15 @@ namespace MM2.UI
             return false;
         }
 
-        public static bool IsControllerMode => MM2GameSession.InputDevice == 1;
         public static bool IsWheelMode => MM2GameSession.InputDevice == 2;
-        public static bool IsGamepadOrWheelMode => MM2GameSession.InputDevice == 1 || MM2GameSession.InputDevice == 2;
+        public static bool IsControllerMode => !IsWheelMode && HasConnectedController;
+        public static bool IsGamepadOrWheelMode => IsWheelMode || HasConnectedController;
+
+        // Tracks whether the most recent menu/driving interaction came from a controller or racing wheel
+        // so UI focus highlights appear automatically on gamepad/wheel use and stay out of the way for mouse/keyboard.
+        public static bool LastInputWasGamepadOrWheel { get; private set; }
+        public static void NotifyGamepadOrWheelInput() { LastInputWasGamepadOrWheel = true; }
+        public static void NotifyKeyboardOrMouseInput() { LastInputWasGamepadOrWheel = false; }
 
         public static float GetWheelSteerGain()
         {
@@ -1209,30 +1216,19 @@ namespace MM2.UI
         private static float _wheelBrakeRest;
         private static float _wheelCombinedRest;
 
-        private static UnityEngine.InputSystem.Gamepad ActiveGamepad =>
-            IsControllerMode ? UnityEngine.InputSystem.Gamepad.current : null;
+        public static UnityEngine.InputSystem.Gamepad ActiveGamepad =>
+            !IsWheelMode ? UnityEngine.InputSystem.Gamepad.current : null;
 
         private static bool ShouldReadKeyboardForDriving
         {
             get
             {
-                if (IsControllerMode) return UnityEngine.InputSystem.Gamepad.current == null;
                 if (IsWheelMode) return GetActiveWheelDevice() == null;
                 return true;
             }
         }
 
-        private static bool ShouldReadKeyboardForSecondary
-        {
-            get
-            {
-                // In Racing Wheel mode, allow secondary convenience keys (L, C, H, Tab, E, F, Backspace)
-                // alongside wheel buttons since many wheel rigs sit next to a keyboard.
-                if (IsWheelMode) return true;
-                if (IsControllerMode) return UnityEngine.InputSystem.Gamepad.current == null;
-                return true;
-            }
-        }
+        private static bool ShouldReadKeyboardForSecondary => true;
 
         private static bool DeviceLooksLikeWheel(UnityEngine.InputSystem.InputDevice dev)
         {
@@ -2197,6 +2193,10 @@ namespace MM2.UI
                             : ReadGamepadTokenAnalog(wgp, tokBrake, wheelDeadzone, 0.04f);
                         throttle = Mathf.Clamp(gasVal - brakeVal, -1f, 1f);
                         handbrake = IsWheelActionPressed(wheelDev, MM2ControlAction.Handbrake);
+                        if (Mathf.Abs(steer) > 0.02f || Mathf.Abs(throttle) > 0.02f || handbrake)
+                        {
+                            NotifyGamepadOrWheelInput();
+                        }
                         return;
                     }
 
@@ -2257,12 +2257,19 @@ namespace MM2.UI
                     }
 
                     handbrake = IsWheelActionPressed(wheelDev, MM2ControlAction.Handbrake);
+                    if (Mathf.Abs(steer) > 0.02f || Mathf.Abs(throttle) > 0.02f || handbrake)
+                    {
+                        NotifyGamepadOrWheelInput();
+                    }
                     var kbWheel = UnityEngine.InputSystem.Keyboard.current;
                     if (kbWheel != null && IsKeyboardActionPressed(kbWheel, MM2ControlAction.Handbrake)) handbrake = true;
                     return;
                 }
             }
 
+            float gpSteer = 0f;
+            float gpThrottle = 0f;
+            bool gpHandbrake = false;
             var gp = ActiveGamepad;
             if (gp != null)
             {
@@ -2274,41 +2281,52 @@ namespace MM2.UI
                 float rightRaw = ReadGamepadTokenAnalog(gp, tokRight, stickDeadzone);
                 float leftSteer = IsGamepadStickToken(tokLeft) ? Mathf.Pow(leftRaw, 1.35f) * sensMult : leftRaw;
                 float rightSteer = IsGamepadStickToken(tokRight) ? Mathf.Pow(rightRaw, 1.35f) * sensMult : rightRaw;
-                steer = Mathf.Clamp(rightSteer - leftSteer, -1f, 1f);
+                gpSteer = Mathf.Clamp(rightSteer - leftSteer, -1f, 1f);
 
-                if (Mathf.Abs(steer) < 0.001f)
+                if (Mathf.Abs(gpSteer) < 0.001f)
                 {
                     if (tokLeft == GetDefaultBinding(1, MM2ControlAction.SteerLeft) &&
                         !IsTokenAssignedAnywhere(1, "dpad/left") && gp.dpad.left.isPressed)
                     {
-                        steer -= 1f;
+                        gpSteer -= 1f;
                     }
                     if (tokRight == GetDefaultBinding(1, MM2ControlAction.SteerRight) &&
                         !IsTokenAssignedAnywhere(1, "dpad/right") && gp.dpad.right.isPressed)
                     {
-                        steer += 1f;
+                        gpSteer += 1f;
                     }
                 }
 
                 float gas = ReadGamepadTokenAnalog(gp, GetBinding(1, MM2ControlAction.Accelerate), stickDeadzone);
                 float brake = ReadGamepadTokenAnalog(gp, GetBinding(1, MM2ControlAction.BrakeReverse), stickDeadzone);
-                throttle = Mathf.Clamp(gas - brake, -1f, 1f);
-                handbrake = IsGamepadActionPressed(gp, MM2ControlAction.Handbrake, 1);
-                return;
+                gpThrottle = Mathf.Clamp(gas - brake, -1f, 1f);
+                gpHandbrake = IsGamepadActionPressed(gp, MM2ControlAction.Handbrake, 1);
             }
 
+            float kbSteer = 0f;
+            float kbThrottle = 0f;
+            bool kbHandbrake = false;
             if (ShouldReadKeyboardForDriving)
             {
                 var kb = UnityEngine.InputSystem.Keyboard.current;
                 if (kb != null)
                 {
-                    if (IsKeyboardActionPressed(kb, MM2ControlAction.Accelerate)) throttle += 1f;
-                    if (IsKeyboardActionPressed(kb, MM2ControlAction.BrakeReverse)) throttle -= 1f;
-                    if (IsKeyboardActionPressed(kb, MM2ControlAction.SteerLeft)) steer -= 1f;
-                    if (IsKeyboardActionPressed(kb, MM2ControlAction.SteerRight)) steer += 1f;
-                    if (IsKeyboardActionPressed(kb, MM2ControlAction.Handbrake)) handbrake = true;
+                    if (IsKeyboardActionPressed(kb, MM2ControlAction.Accelerate)) kbThrottle += 1f;
+                    if (IsKeyboardActionPressed(kb, MM2ControlAction.BrakeReverse)) kbThrottle -= 1f;
+                    if (IsKeyboardActionPressed(kb, MM2ControlAction.SteerLeft)) kbSteer -= 1f;
+                    if (IsKeyboardActionPressed(kb, MM2ControlAction.SteerRight)) kbSteer += 1f;
+                    if (IsKeyboardActionPressed(kb, MM2ControlAction.Handbrake)) kbHandbrake = true;
                 }
             }
+
+            steer = Mathf.Abs(gpSteer) >= Mathf.Abs(kbSteer) ? gpSteer : kbSteer;
+            throttle = Mathf.Abs(gpThrottle) >= Mathf.Abs(kbThrottle) ? gpThrottle : kbThrottle;
+            handbrake = gpHandbrake || kbHandbrake;
+
+            bool gpActive = Mathf.Abs(gpSteer) > 0.001f || Mathf.Abs(gpThrottle) > 0.001f || gpHandbrake;
+            bool kbActive = Mathf.Abs(kbSteer) > 0.001f || Mathf.Abs(kbThrottle) > 0.001f || kbHandbrake;
+            if (gpActive && !kbActive) NotifyGamepadOrWheelInput();
+            else if (kbActive && !gpActive) NotifyKeyboardOrMouseInput();
 #else
             steer = Input.GetAxis("Horizontal");
             if (IsWheelMode) steer = Mathf.Clamp(steer * GetWheelSteerGain(), -1f, 1f);
@@ -2323,14 +2341,26 @@ namespace MM2.UI
             if (IsWheelMode)
             {
                 var wheelDev = GetActiveWheelDevice();
-                if (wheelDev != null && WasWheelActionPressedThisFrame(wheelDev, action)) return true;
+                if (wheelDev != null && WasWheelActionPressedThisFrame(wheelDev, action))
+                {
+                    NotifyGamepadOrWheelInput();
+                    return true;
+                }
             }
             var gp = ActiveGamepad;
-            if (gp != null && WasGamepadActionPressedThisFrame(gp, action, 1)) return true;
+            if (gp != null && WasGamepadActionPressedThisFrame(gp, action, 1))
+            {
+                NotifyGamepadOrWheelInput();
+                return true;
+            }
             if (ShouldReadKeyboardForSecondary)
             {
                 var kb = UnityEngine.InputSystem.Keyboard.current;
-                if (kb != null && WasKeyboardActionPressedThisFrame(kb, action)) return true;
+                if (kb != null && WasKeyboardActionPressedThisFrame(kb, action))
+                {
+                    NotifyKeyboardOrMouseInput();
+                    return true;
+                }
             }
             return false;
 #else
@@ -2372,30 +2402,34 @@ namespace MM2.UI
             pressed = false;
             justPressed = false;
 #if ENABLE_INPUT_SYSTEM
+            bool padOrWheelUsed = false;
             if (IsWheelMode)
             {
                 var wheelDev = GetActiveWheelDevice();
                 if (wheelDev != null)
                 {
-                    if (IsWheelActionPressed(wheelDev, MM2ControlAction.HornSiren)) pressed = true;
-                    if (WasWheelActionPressedThisFrame(wheelDev, MM2ControlAction.HornSiren)) justPressed = true;
+                    if (IsWheelActionPressed(wheelDev, MM2ControlAction.HornSiren)) { pressed = true; padOrWheelUsed = true; }
+                    if (WasWheelActionPressedThisFrame(wheelDev, MM2ControlAction.HornSiren)) { justPressed = true; padOrWheelUsed = true; }
                 }
             }
 
             var gp = ActiveGamepad;
             if (gp != null)
             {
-                if (IsGamepadActionPressed(gp, MM2ControlAction.HornSiren, 1)) pressed = true;
-                if (WasGamepadActionPressedThisFrame(gp, MM2ControlAction.HornSiren, 1)) justPressed = true;
-                return;
+                if (IsGamepadActionPressed(gp, MM2ControlAction.HornSiren, 1)) { pressed = true; padOrWheelUsed = true; }
+                if (WasGamepadActionPressedThisFrame(gp, MM2ControlAction.HornSiren, 1)) { justPressed = true; padOrWheelUsed = true; }
             }
+            if (padOrWheelUsed) NotifyGamepadOrWheelInput();
+
             if (ShouldReadKeyboardForSecondary)
             {
                 var kb = UnityEngine.InputSystem.Keyboard.current;
                 if (kb != null)
                 {
-                    if (IsKeyboardActionPressed(kb, MM2ControlAction.HornSiren)) pressed = true;
-                    if (WasKeyboardActionPressedThisFrame(kb, MM2ControlAction.HornSiren)) justPressed = true;
+                    bool kbUsed = false;
+                    if (IsKeyboardActionPressed(kb, MM2ControlAction.HornSiren)) { pressed = true; kbUsed = true; }
+                    if (WasKeyboardActionPressedThisFrame(kb, MM2ControlAction.HornSiren)) { justPressed = true; kbUsed = true; }
+                    if (kbUsed && !padOrWheelUsed) NotifyKeyboardOrMouseInput();
                 }
             }
 #else
@@ -2460,19 +2494,32 @@ namespace MM2.UI
             if (IsWheelMode)
             {
                 var wheelDev = GetActiveWheelDevice();
-                if (wheelDev != null && WasWheelActionPressedThisFrame(wheelDev, MM2ControlAction.PauseMenu)) return true;
+                if (wheelDev != null && WasWheelActionPressedThisFrame(wheelDev, MM2ControlAction.PauseMenu))
+                {
+                    NotifyGamepadOrWheelInput();
+                    return true;
+                }
             }
             var gp = ActiveGamepad;
-            if (gp != null && WasGamepadActionPressedThisFrame(gp, MM2ControlAction.PauseMenu, 1)) return true;
+            if (gp != null && WasGamepadActionPressedThisFrame(gp, MM2ControlAction.PauseMenu, 1))
+            {
+                NotifyGamepadOrWheelInput();
+                return true;
+            }
 
             var kb = UnityEngine.InputSystem.Keyboard.current;
             if (kb != null)
             {
-                if (WasKeyboardActionPressedThisFrame(kb, MM2ControlAction.PauseMenu)) return true;
-                // Keep Escape as an emergency pause/menu fallback if PauseMenu is unbound or in Controller/Wheel mode
-                if ((IsGamepadOrWheelMode || string.IsNullOrEmpty(GetBinding(0, MM2ControlAction.PauseMenu))) &&
+                if (WasKeyboardActionPressedThisFrame(kb, MM2ControlAction.PauseMenu))
+                {
+                    NotifyKeyboardOrMouseInput();
+                    return true;
+                }
+                // Keep Escape as an emergency pause/menu fallback if PauseMenu is unbound or playing on controller/wheel
+                if ((IsWheelMode || LastInputWasGamepadOrWheel || string.IsNullOrEmpty(GetBinding(0, MM2ControlAction.PauseMenu))) &&
                     kb.escapeKey.wasPressedThisFrame)
                 {
+                    NotifyKeyboardOrMouseInput();
                     return true;
                 }
             }
@@ -2694,8 +2741,9 @@ namespace MM2.UI
             "192 m (4.0x)"
         };
         private int idxTrafficSpawnDistance = 2;
+        private static readonly string[] controlModeLabels = { "Auto (Key + Pad)", "Racing Wheel" };
         private static readonly string[] inputDeviceLabels = { "Keyboard", "Controller", "Racing Wheel" };
-        private int idxInputDevice = 0;
+        private int idxInputDevice = 0; // Index into controlModeLabels (0 = Auto Key+Pad, 1 = Racing Wheel)
         private static readonly string[] wheelSensitivityLabels = { "Standard (1:1)", "Medium (1.5x)", "High (2.2x)" };
         private int idxWheelSensitivity = 0;
         private Coroutine activeMoveDisplayCoroutine;
@@ -3127,9 +3175,10 @@ namespace MM2.UI
             {
                 float spinSpeed = 28f;
 #if ENABLE_INPUT_SYSTEM
-                if (MM2Input.IsControllerMode && UnityEngine.InputSystem.Gamepad.current != null)
+                var gpTurntable = MM2Input.ActiveGamepad;
+                if (gpTurntable != null)
                 {
-                    float rsx = UnityEngine.InputSystem.Gamepad.current.rightStick.x.ReadValue();
+                    float rsx = gpTurntable.rightStick.x.ReadValue();
                     if (Mathf.Abs(rsx) > 0.15f)
                     {
                         spinSpeed = -rsx * 130f;
@@ -3297,7 +3346,7 @@ namespace MM2.UI
 
                 es.SetSelectedGameObject(targetBtn.gameObject);
                 lastControllerSelectedObj = targetBtn.gameObject;
-                if (MM2Input.IsGamepadOrWheelMode)
+                if (MM2Input.LastInputWasGamepadOrWheel)
                 {
                     SetControllerFocusVisible(true);
                 }
@@ -3310,67 +3359,82 @@ namespace MM2.UI
             bool cancelPressed = false;
             bool wheelSubmit = false;
             bool navMoved = false;
+            bool padOrWheelInteracted = false;
 #if ENABLE_INPUT_SYSTEM
             var mouse = UnityEngine.InputSystem.Mouse.current;
-            if (mouse != null && mouse.delta.ReadValue().sqrMagnitude > 4f)
+            if (mouse != null && (mouse.delta.ReadValue().sqrMagnitude > 4f || mouse.leftButton.wasPressedThisFrame))
             {
+                MM2Input.NotifyKeyboardOrMouseInput();
                 SetControllerFocusVisible(false);
             }
 
             var kb = UnityEngine.InputSystem.Keyboard.current;
             if (kb != null)
             {
-                if (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame) submitPressed = true;
-                if (kb.escapeKey.wasPressedThisFrame) cancelPressed = true;
-            }
-            if (MM2Input.IsGamepadOrWheelMode)
-            {
-                var gp = UnityEngine.InputSystem.Gamepad.current;
-                if (gp != null)
+                if (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame)
                 {
-                    if (gp.buttonSouth.wasPressedThisFrame) submitPressed = true;
-                    if (gp.buttonEast.wasPressedThisFrame) cancelPressed = true;
-                    if (gp.dpad.up.wasPressedThisFrame ||
-                        gp.dpad.down.wasPressedThisFrame ||
-                        gp.dpad.left.wasPressedThisFrame ||
-                        gp.dpad.right.wasPressedThisFrame ||
-                        gp.leftStick.ReadValue().sqrMagnitude > 0.25f)
+                    submitPressed = true;
+                    MM2Input.NotifyKeyboardOrMouseInput();
+                }
+                if (kb.escapeKey.wasPressedThisFrame)
+                {
+                    cancelPressed = true;
+                    MM2Input.NotifyKeyboardOrMouseInput();
+                }
+            }
+
+            var gp = MM2Input.ActiveGamepad;
+            if (gp != null)
+            {
+                if (gp.buttonSouth.wasPressedThisFrame) { submitPressed = true; padOrWheelInteracted = true; }
+                if (gp.buttonEast.wasPressedThisFrame) { cancelPressed = true; padOrWheelInteracted = true; }
+                if (gp.dpad.up.wasPressedThisFrame ||
+                    gp.dpad.down.wasPressedThisFrame ||
+                    gp.dpad.left.wasPressedThisFrame ||
+                    gp.dpad.right.wasPressedThisFrame ||
+                    gp.leftStick.ReadValue().sqrMagnitude > 0.25f)
+                {
+                    navMoved = true;
+                    padOrWheelInteracted = true;
+                }
+
+                // Allow Right Stick Y or LB/RB to scroll tables inside Driver Stats / Race Records modals
+                if (activeCreateDriverInput == null && activeModalOverlay != null)
+                {
+                    float rsy = gp.rightStick.y.ReadValue();
+                    float scrollDelta = 0f;
+                    if (Mathf.Abs(rsy) > 0.2f)
                     {
-                        navMoved = true;
+                        scrollDelta = rsy * 1.4f * Time.unscaledDeltaTime;
+                        padOrWheelInteracted = true;
                     }
+                    if (gp.leftShoulder.wasPressedThisFrame) { scrollDelta += 0.20f; padOrWheelInteracted = true; }
+                    if (gp.rightShoulder.wasPressedThisFrame) { scrollDelta -= 0.20f; padOrWheelInteracted = true; }
 
-                    // Allow Right Stick Y or LB/RB to scroll tables inside Driver Stats / Race Records modals
-                    if (activeCreateDriverInput == null && activeModalOverlay != null)
+                    if (Mathf.Abs(scrollDelta) > 0.0001f)
                     {
-                        float rsy = gp.rightStick.y.ReadValue();
-                        float scrollDelta = 0f;
-                        if (Mathf.Abs(rsy) > 0.2f)
+                        ScrollRect[] srs = activeModalOverlay.GetComponentsInChildren<ScrollRect>(false);
+                        for (int i = 0; i < srs.Length; i++)
                         {
-                            scrollDelta = rsy * 1.4f * Time.unscaledDeltaTime;
-                        }
-                        if (gp.leftShoulder.wasPressedThisFrame) scrollDelta += 0.20f;
-                        if (gp.rightShoulder.wasPressedThisFrame) scrollDelta -= 0.20f;
-
-                        if (Mathf.Abs(scrollDelta) > 0.0001f)
-                        {
-                            ScrollRect[] srs = activeModalOverlay.GetComponentsInChildren<ScrollRect>(false);
-                            for (int i = 0; i < srs.Length; i++)
+                            if (srs[i] != null && srs[i].vertical && srs[i].name == "ScrollRoot")
                             {
-                                if (srs[i] != null && srs[i].vertical && srs[i].name == "ScrollRoot")
-                                {
-                                    srs[i].verticalNormalizedPosition = Mathf.Clamp01(srs[i].verticalNormalizedPosition + scrollDelta);
-                                    break;
-                                }
+                                srs[i].verticalNormalizedPosition = Mathf.Clamp01(srs[i].verticalNormalizedPosition + scrollDelta);
+                                break;
                             }
                         }
                     }
                 }
-                if (MM2Input.WasWheelMenuNavPressedThisFrame(out bool wSub, out bool wCan))
-                {
-                    navMoved = true;
-                    if (wSub) { submitPressed = true; wheelSubmit = true; }
-                    if (wCan) cancelPressed = true;
-                }
+            }
+            if (MM2Input.IsWheelMode && MM2Input.WasWheelMenuNavPressedThisFrame(out bool wSub, out bool wCan))
+            {
+                navMoved = true;
+                padOrWheelInteracted = true;
+                if (wSub) { submitPressed = true; wheelSubmit = true; }
+                if (wCan) cancelPressed = true;
+            }
+            if (padOrWheelInteracted)
+            {
+                MM2Input.NotifyGamepadOrWheelInput();
             }
 #else
             if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) submitPressed = true;
@@ -3401,9 +3465,9 @@ namespace MM2.UI
                               !IsModalOrDropdownBlockerName(cur.name) &&
                               cur.transform.IsChildOf(activeModalOverlay.transform);
 
-            if (MM2Input.IsGamepadOrWheelMode && (navMoved || submitPressed || !curInModal))
+            if ((MM2Input.LastInputWasGamepadOrWheel || padOrWheelInteracted) && (navMoved || submitPressed || !curInModal))
             {
-                if (navMoved || submitPressed)
+                if (padOrWheelInteracted)
                 {
                     SetControllerFocusVisible(true);
                 }
@@ -3449,25 +3513,29 @@ namespace MM2.UI
         private void UpdateControllerMenuNavigation()
         {
 #if ENABLE_INPUT_SYSTEM
-            if (!MM2Input.IsGamepadOrWheelMode)
+            var mouse = UnityEngine.InputSystem.Mouse.current;
+            if (mouse != null && (mouse.delta.ReadValue().sqrMagnitude > 4f || mouse.leftButton.wasPressedThisFrame))
+            {
+                MM2Input.NotifyKeyboardOrMouseInput();
+                SetControllerFocusVisible(false);
+            }
+
+            var gp = MM2Input.ActiveGamepad;
+            bool wheelSubmit = false;
+            bool wheelCancel = false;
+            bool wheelNav = MM2Input.IsWheelMode && MM2Input.WasWheelMenuNavPressedThisFrame(out wheelSubmit, out wheelCancel);
+            bool optionsShortcutPressed = (gp != null && gp.startButton.wasPressedThisFrame) ||
+                                          (MM2Input.IsWheelMode && MM2Input.WasWheelMenuOptionsPressedThisFrame());
+            if (gp == null && !MM2Input.IsWheelMode)
             {
                 SetControllerFocusVisible(false);
                 return;
             }
-
-            var mouse = UnityEngine.InputSystem.Mouse.current;
-            if (mouse != null && mouse.delta.ReadValue().sqrMagnitude > 4f)
-            {
-                SetControllerFocusVisible(false);
-            }
-
-            var gp = UnityEngine.InputSystem.Gamepad.current;
-            bool wheelNav = MM2Input.WasWheelMenuNavPressedThisFrame(out bool wheelSubmit, out bool wheelCancel);
-            bool optionsShortcutPressed = (gp != null && gp.startButton.wasPressedThisFrame) || MM2Input.WasWheelMenuOptionsPressedThisFrame();
             if (gp == null && !wheelNav && !optionsShortcutPressed) return;
 
             if (optionsShortcutPressed)
             {
+                MM2Input.NotifyGamepadOrWheelInput();
                 SetControllerFocusVisible(true);
                 OpenOrToggleOptionsMenu();
                 return;
@@ -3493,6 +3561,8 @@ namespace MM2.UI
 
             if (backPressed)
             {
+                MM2Input.NotifyGamepadOrWheelInput();
+                SetControllerFocusVisible(true);
                 if (activeDropdownOverlay != null)
                 {
                     CloseActiveDropdown();
@@ -3558,6 +3628,7 @@ namespace MM2.UI
 
             if (navMoved || submitPressed)
             {
+                MM2Input.NotifyGamepadOrWheelInput();
                 SetControllerFocusVisible(true);
 
                 if (activeDropdownOverlay != null)
@@ -3702,7 +3773,7 @@ namespace MM2.UI
 
         private void UpdateControllerFocusFrame()
         {
-            if (!controllerFocusVisible || !MM2Input.IsGamepadOrWheelMode || canvasRootRect == null)
+            if (!controllerFocusVisible || (!MM2Input.IsWheelMode && MM2Input.ActiveGamepad == null) || canvasRootRect == null)
             {
                 if (controllerFocusFrame != null && controllerFocusFrame.gameObject.activeSelf)
                 {
@@ -6493,7 +6564,7 @@ namespace MM2.UI
                 : MM2GameSession.WindowModeIndexFromFullScreenMode(Screen.fullScreenMode);
             idxPhysicsEngine = Mathf.Clamp(MM2GameSession.PhysicsEngine, 0, physicsEngineLabels.Length - 1);
             idxTrafficSpawnDistance = FindNearestTrafficSpawnPresetIndex(MM2GameSession.TrafficSpawnDistance);
-            idxInputDevice = Mathf.Clamp(MM2GameSession.InputDevice, 0, inputDeviceLabels.Length - 1);
+            idxInputDevice = MM2Input.IsWheelMode ? 1 : 0;
             idxWheelSensitivity = Mathf.Clamp(MM2GameSession.WheelSensitivity, 0, wheelSensitivityLabels.Length - 1);
         }
 
@@ -7322,7 +7393,7 @@ namespace MM2.UI
             // 3. Right Column (modeled after original MM2 Control Options screen)
             CreateHeaderSubLabel("Lbl_ControllerSectionHeader", parent, "CONTROLLER & STEERING SETTINGS:", 876f, 120f, 980f, 44f, 32, navyHeading);
 
-            CreateShadowLabel("Lbl_InputDevice", parent, "CONTROLLER", 860f, 184f, 330f, 60f, 36, TextAnchor.MiddleRight, Color.white);
+            CreateShadowLabel("Lbl_InputDevice", parent, "INPUT MODE", 860f, 184f, 330f, 60f, 36, TextAnchor.MiddleRight, Color.white);
             txtInputDeviceValue = CreateSelectorBoxWithSteppers(
                 parent,
                 "Selector_InputDevice",
@@ -7330,13 +7401,13 @@ namespace MM2.UI
                 184f,
                 580f,
                 60f,
-                inputDeviceLabels[Mathf.Clamp(idxInputDevice, 0, inputDeviceLabels.Length - 1)],
+                controlModeLabels[Mathf.Clamp(idxInputDevice, 0, controlModeLabels.Length - 1)],
                 onUp: () => CycleInputDevice(-1),
                 onDown: () => CycleInputDevice(1),
-                options: inputDeviceLabels,
+                options: controlModeLabels,
                 getCurrentIndex: () => idxInputDevice,
                 onSelectIndex: SetInputDeviceIndex,
-                getOptionsDynamic: () => inputDeviceLabels
+                getOptionsDynamic: () => controlModeLabels
             );
 
             // Steering Sensitivity & Controller Dead Zone Sliders over MM2 blue wireframe grid
@@ -7922,7 +7993,7 @@ namespace MM2.UI
                     "• Minimap Toggle / Zoom / Mode: Tab (On/Off)  •  E (Zoom)  •  F (North / Car Heading)\n" +
                     "• Pause / Return to Menu:       Escape\n" +
                     "• Remap Any Control:            Options → Controller → Customize Controls\n\n\n" +
-                    "<size=28><color=#FFE818>CONTROLLER CONTROLS (OPTIONS → CONTROLLER)</color></size>\n" +
+                    "<size=28><color=#FFE818>CONTROLLER CONTROLS (AUTO-DETECTED ALONGSIDE KEYBOARD)</color></size>\n" +
                     "<color=#4882EB>────────────────────────────────────────────────────────────────────────────────</color>\n" +
                     "• Accelerate / Brake & Reverse: Right Trigger (RT/R2)  /  Left Trigger (LT/L2)\n" +
                     "• Steer Left / Right:           Left Stick  or  D-Pad Left / Right\n" +
@@ -8327,21 +8398,17 @@ namespace MM2.UI
 
         private void CycleInputDevice(int dir)
         {
-            SetInputDeviceIndex((idxInputDevice + dir + inputDeviceLabels.Length) % inputDeviceLabels.Length);
+            SetInputDeviceIndex((idxInputDevice + dir + controlModeLabels.Length) % controlModeLabels.Length);
         }
 
         private void SetInputDeviceIndex(int idx)
         {
-            idxInputDevice = Mathf.Clamp(idx, 0, inputDeviceLabels.Length - 1);
-            MM2GameSession.InputDevice = idxInputDevice;
+            idxInputDevice = Mathf.Clamp(idx, 0, controlModeLabels.Length - 1);
+            MM2GameSession.InputDevice = (idxInputDevice == 1) ? 2 : 0;
             MM2GameSession.SaveSettings();
             if (MM2Input.IsWheelMode)
             {
                 MM2Input.RecalibrateWheel();
-            }
-            if (!MM2Input.IsGamepadOrWheelMode)
-            {
-                SetControllerFocusVisible(false);
             }
             RefreshOptionsUI();
 
@@ -8353,16 +8420,12 @@ namespace MM2.UI
                     ? $"Controls set to Racing Wheel ({wheelName} — {layout}, pedals calibrated; saved to settings.json)."
                     : "Controls set to Racing Wheel (no wheel detected yet; connect a USB racing wheel — saved to settings.json).");
             }
-            else if (MM2Input.IsControllerMode)
+            else
             {
                 string padName = MM2Input.GetConnectedControllerName();
                 SetControllerOptionsStatus(!string.IsNullOrEmpty(padName)
-                    ? $"Controls set to Controller ({padName} connected — saved to settings.json)."
-                    : "Controls set to Controller (no gamepad detected yet; connect a controller to drive — saved to settings.json).");
-            }
-            else
-            {
-                SetControllerOptionsStatus("Controls set to Keyboard (saved to settings.json).");
+                    ? $"Controls set to Auto: Keyboard + Controller ({padName} connected — saved to settings.json)."
+                    : "Controls set to Auto: Keyboard + Controller (both work automatically whenever a gamepad is connected — saved to settings.json).");
             }
         }
 
@@ -8411,15 +8474,21 @@ namespace MM2.UI
             MM2GameSession.SteeringSensitivity = 50;
             MM2GameSession.ControllerDeadZone = 20;
             MM2GameSession.WheelSensitivity = 0;
-            MM2Input.ResetBindingsToDefault(MM2GameSession.InputDevice);
-            MM2GameSession.SaveSettings();
             if (MM2Input.IsWheelMode)
             {
+                MM2Input.ResetBindingsToDefault(2);
                 MM2Input.RecalibrateWheel();
             }
+            else
+            {
+                MM2Input.ResetBindingsToDefault(0);
+                MM2Input.ResetBindingsToDefault(1);
+            }
+            MM2GameSession.SaveSettings();
             RefreshOptionsUI();
             RefreshCustomizeControlsUI();
-            SetControllerOptionsStatus($"Reset sensitivity (50%), dead zone (20%), wheel gain (1:1), and {inputDeviceLabels[idxInputDevice]} bindings to defaults.");
+            string resetScope = MM2Input.IsWheelMode ? "Racing Wheel" : "Keyboard & Controller";
+            SetControllerOptionsStatus($"Reset sensitivity (50%), dead zone (20%), wheel gain (1:1), and {resetScope} bindings to defaults.");
         }
 
         private void SetCustomizeControlsStatus(string message)
@@ -8936,10 +9005,10 @@ namespace MM2.UI
                 txtTrafficSpawnDistanceValue.text = FormatTrafficSpawnDistanceLabel(MM2GameSession.TrafficSpawnDistance);
             }
 
-            idxInputDevice = Mathf.Clamp(MM2GameSession.InputDevice, 0, inputDeviceLabels.Length - 1);
-            if (txtInputDeviceValue != null && idxInputDevice >= 0 && idxInputDevice < inputDeviceLabels.Length)
+            idxInputDevice = MM2Input.IsWheelMode ? 1 : 0;
+            if (txtInputDeviceValue != null && idxInputDevice >= 0 && idxInputDevice < controlModeLabels.Length)
             {
-                txtInputDeviceValue.text = inputDeviceLabels[idxInputDevice];
+                txtInputDeviceValue.text = controlModeLabels[idxInputDevice];
             }
 
             idxWheelSensitivity = Mathf.Clamp(MM2GameSession.WheelSensitivity, 0, wheelSensitivityLabels.Length - 1);
@@ -9007,16 +9076,19 @@ namespace MM2.UI
                 string dispText = (idxDisplay >= 0 && idxDisplay < displayLabels.Length) ? displayLabels[idxDisplay] : "Display 1";
                 string resText = (idxResolution >= 0 && idxResolution < resolutionLabels.Length) ? resolutionLabels[idxResolution] : $"{Screen.width} x {Screen.height}";
                 string winText = (idxWindowMode >= 0 && idxWindowMode < windowModeLabels.Length) ? windowModeLabels[idxWindowMode] : "Fullscreen";
-                string ctrlText = inputDeviceLabels[idxInputDevice];
+                string ctrlText = controlModeLabels[Mathf.Clamp(idxInputDevice, 0, controlModeLabels.Length - 1)];
                 if (MM2Input.IsWheelMode)
                 {
                     string wName = MM2Input.GetConnectedWheelName();
                     ctrlText += !string.IsNullOrEmpty(wName) ? $" ({wName})" : " (No wheel detected)";
                 }
-                else if (MM2Input.IsControllerMode)
+                else
                 {
                     string gName = MM2Input.GetConnectedControllerName();
-                    ctrlText += !string.IsNullOrEmpty(gName) ? $" ({gName})" : " (No gamepad detected)";
+                    if (!string.IsNullOrEmpty(gName))
+                    {
+                        ctrlText += $" ({gName})";
+                    }
                 }
 
                 string physText = physicsEngineLabels[idxPhysicsEngine];
@@ -9067,7 +9139,8 @@ namespace MM2.UI
 
             if (txtControllerBindingsBody != null)
             {
-                int activeDev = idxInputDevice;
+                bool showPadBindings = !MM2Input.IsWheelMode && MM2Input.HasConnectedController;
+                int activeDev = MM2Input.IsWheelMode ? 2 : (showPadBindings ? 1 : 0);
                 string B(MM2ControlAction act) => MM2Input.FormatBindingLabel(activeDev, MM2Input.GetBinding(activeDev, act));
 
                 string headerLine;
@@ -9081,18 +9154,18 @@ namespace MM2.UI
                         : "Status: No USB racing wheel currently detected";
                     footerLine = "\n\nTip: Click CUSTOMIZE CONTROLS to remap pedals/buttons, or CALIBRATE PEDALS with feet off.";
                 }
-                else if (MM2Input.IsControllerMode)
+                else if (showPadBindings)
                 {
                     string gName = MM2Input.GetConnectedControllerName();
                     headerLine = !string.IsNullOrEmpty(gName)
-                        ? $"Detected: {gName}"
-                        : "Status: No gamepad currently detected";
-                    footerLine = "\n• Menu Nav:  D-Pad / Stick + A (Select)  •  B (Back)\n\nClick CUSTOMIZE CONTROLS to remap any input.";
+                        ? $"Detected: {gName}  (Keyboard & Mouse also active)"
+                        : "Active: Controller + Keyboard & Mouse";
+                    footerLine = "\n• Menu Nav:  D-Pad / Stick + A (Select)  •  B (Back)\n\nClick CUSTOMIZE CONTROLS to remap Keyboard or Controller.";
                 }
                 else
                 {
-                    headerLine = "Active Device: Keyboard";
-                    footerLine = "\n\nClick CUSTOMIZE CONTROLS to remap any key.";
+                    headerLine = "Active: Keyboard & Mouse  (connect any gamepad to use automatically)";
+                    footerLine = "\n\nClick CUSTOMIZE CONTROLS to remap Keyboard, Controller, or Wheel.";
                 }
 
                 txtControllerBindingsBody.text =
@@ -9130,7 +9203,7 @@ namespace MM2.UI
             {
                 GameObject returnTarget = modalReturnFocusObject;
                 modalReturnFocusObject = null;
-                if (MM2Input.IsGamepadOrWheelMode && returnTarget != null && returnTarget.activeInHierarchy)
+                if (MM2Input.LastInputWasGamepadOrWheel && returnTarget != null && returnTarget.activeInHierarchy)
                 {
                     EventSystem es = EventSystem.current;
                     if (es != null)
@@ -10756,7 +10829,9 @@ namespace MM2.UI
                 else if (screen == MenuScreen.OptionsCustomizeControls)
                 {
                     txtHeaderTitle.text = "CUSTOMIZE CONTROLS";
-                    customizeDeviceMode = Mathf.Clamp(MM2GameSession.InputDevice, 0, inputDeviceLabels.Length - 1);
+                    customizeDeviceMode = MM2Input.IsWheelMode
+                        ? 2
+                        : ((MM2Input.LastInputWasGamepadOrWheel || MM2Input.HasConnectedController) ? 1 : 0);
                     if (customizeControlsScrollRect != null)
                     {
                         customizeControlsScrollRect.verticalNormalizedPosition = 1f;
@@ -10791,9 +10866,13 @@ namespace MM2.UI
                 ApplyResponsiveLayout(lastResponsiveCanvasSize.x, lastResponsiveCanvasSize.y);
             }
 
-            // When in controller/wheel mode and no modal popped up on screen entry (e.g. reward unlock),
-            // move focus cleanly to the screen's default active button (e.g. "GO DRIVE" on Select Vehicle).
-            if (MM2Input.IsGamepadOrWheelMode && activeModalOverlay == null && activeDropdownOverlay == null)
+            // When navigating with a controller/wheel (or entering Select Vehicle while a gamepad/wheel is connected)
+            // and no modal popped up on screen entry (e.g. reward unlock), move focus cleanly to the screen's
+            // default active button (e.g. "GO DRIVE" on Select Vehicle).
+            bool controllerActive = MM2Input.LastInputWasGamepadOrWheel;
+            bool preselectSelectVehicle = screen == MenuScreen.SelectVehicle &&
+                                          (MM2Input.ActiveGamepad != null || MM2Input.IsWheelMode);
+            if ((controllerActive || preselectSelectVehicle) && activeModalOverlay == null && activeDropdownOverlay == null)
             {
                 EventSystem es = EventSystem.current;
                 GameObject activePanel = GetActiveMenuPanel();
@@ -10804,7 +10883,7 @@ namespace MM2.UI
                     {
                         es.SetSelectedGameObject(defaultBtn.gameObject);
                         lastControllerSelectedObj = defaultBtn.gameObject;
-                        if (screen == MenuScreen.SelectVehicle)
+                        if (controllerActive)
                         {
                             SetControllerFocusVisible(true);
                         }
@@ -12047,7 +12126,7 @@ namespace MM2.UI
             }
             GameObject returnTarget = dropdownReturnFocusObject;
             dropdownReturnFocusObject = null;
-            if (hadDropdown && MM2Input.IsGamepadOrWheelMode && returnTarget != null && returnTarget.activeInHierarchy)
+            if (hadDropdown && MM2Input.LastInputWasGamepadOrWheel && returnTarget != null && returnTarget.activeInHierarchy)
             {
                 EventSystem es = EventSystem.current;
                 if (es != null)
@@ -12299,7 +12378,7 @@ namespace MM2.UI
                 suppressResponsiveRegistration = prevSuppress;
             }
 
-            if (MM2Input.IsGamepadOrWheelMode && initialFocusBtn != null && EventSystem.current != null)
+            if (MM2Input.LastInputWasGamepadOrWheel && initialFocusBtn != null && EventSystem.current != null)
             {
                 EventSystem.current.SetSelectedGameObject(initialFocusBtn.gameObject);
                 lastControllerSelectedObj = initialFocusBtn.gameObject;

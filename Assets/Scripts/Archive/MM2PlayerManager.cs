@@ -1425,8 +1425,8 @@ namespace MM2.Archive
         // =====================================================================
         public static string GetActiveControllerLabel()
         {
-            if (MM2GameSession.InputDevice == 1) return "Controller";
-            if (MM2GameSession.InputDevice == 2) return "Racing Wheel";
+            if (MM2Input.IsWheelMode) return "Racing Wheel";
+            if (MM2Input.HasConnectedController) return "Keyboard + Controller";
             return "Keyboard";
         }
 
