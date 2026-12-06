@@ -234,6 +234,7 @@ namespace MM2.UI
         public int RoomVisibilityMode = 1; // 0 = Visible CPVS Rooms (MM2 Default), 1 = 2 Hops (Extended), 2 = 3 Hops, 3 = Full Map
         public int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
         public int TrafficSpawnDistance = 48; // Min spawn distance in meters (48 = 1.0x default; scales max/despawn & density proportionally)
+        public bool AvoidLineOfSightTrafficSpawns = true; // Avoid spawning or despawning ambient/patrol vehicles inside unobstructed camera sightlines
         public int InputDevice = 0; // 0 = Keyboard, 1 = Controller, 2 = Racing Wheel
         public int WheelSensitivity = 0; // 0 = Standard (1:1), 1 = Medium (1.5x), 2 = High (2.2x)
         public int SteeringSensitivity = 50; // 0..100 (50 = 1.0x default)
@@ -300,9 +301,36 @@ namespace MM2.UI
         public const int MinTrafficSpawnDistance = 24;
         public const int MaxTrafficSpawnDistance = 240;
         public static int TrafficSpawnDistance = DefaultTrafficSpawnDistance;
+        public static bool AvoidLineOfSightTrafficSpawns = true;
         public static float GetTrafficSpawnScale()
         {
             return Mathf.Clamp(TrafficSpawnDistance, MinTrafficSpawnDistance, MaxTrafficSpawnDistance) / (float)DefaultTrafficSpawnDistance;
+        }
+        public static float GetTrafficMinSpawnDist()
+        {
+            return Mathf.Clamp(TrafficSpawnDistance, MinTrafficSpawnDistance, MaxTrafficSpawnDistance);
+        }
+        public static float GetTrafficMaxSpawnDist()
+        {
+            float minD = GetTrafficMinSpawnDist();
+            float s = minD / DefaultTrafficSpawnDistance;
+            return s <= 1f ? 195f * s : minD + 147f * Mathf.Lerp(1f, s, 0.15f);
+        }
+        public static float GetTrafficFrontMinSpawnDist()
+        {
+            float minD = GetTrafficMinSpawnDist();
+            float s = minD / DefaultTrafficSpawnDistance;
+            if (s <= 1f) return 72f * s;
+            float maxD = GetTrafficMaxSpawnDist();
+            return Mathf.Min(maxD - 40f, minD + 24f * Mathf.Lerp(1f, s, 0.35f));
+        }
+        public static float GetTrafficDespawnDistAhead()
+        {
+            return GetTrafficMaxSpawnDist() * (235f / 195f);
+        }
+        public static float GetTrafficDespawnDistBehind()
+        {
+            return GetTrafficMaxSpawnDist() * (145f / 195f);
         }
         public static int InputDevice = 0; // 0 = Keyboard, 1 = Controller, 2 = Racing Wheel
         public static int WheelSensitivity = 0; // 0 = Standard (1:1), 1 = Medium (1.5x), 2 = High (2.2x)
@@ -419,6 +447,7 @@ namespace MM2.UI
                         TrafficSpawnDistance = data.TrafficSpawnDistance > 0
                             ? Mathf.Clamp(data.TrafficSpawnDistance, MinTrafficSpawnDistance, MaxTrafficSpawnDistance)
                             : DefaultTrafficSpawnDistance;
+                        AvoidLineOfSightTrafficSpawns = data.AvoidLineOfSightTrafficSpawns;
                         InputDevice = Mathf.Clamp(data.InputDevice, 0, 2);
                         WheelSensitivity = Mathf.Clamp(data.WheelSensitivity, 0, 2);
                         SteeringSensitivity = Mathf.Clamp(data.SteeringSensitivity, 0, 100);
@@ -498,6 +527,7 @@ namespace MM2.UI
                     RoomVisibilityMode = Mathf.Clamp(RoomVisibilityMode, 0, 3),
                     PhysicsEngine = Mathf.Clamp(PhysicsEngine, 0, 1),
                     TrafficSpawnDistance = Mathf.Clamp(TrafficSpawnDistance, MinTrafficSpawnDistance, MaxTrafficSpawnDistance),
+                    AvoidLineOfSightTrafficSpawns = AvoidLineOfSightTrafficSpawns,
                     InputDevice = Mathf.Clamp(InputDevice, 0, 2),
                     WheelSensitivity = Mathf.Clamp(WheelSensitivity, 0, 2),
                     SteeringSensitivity = Mathf.Clamp(SteeringSensitivity, 0, 100),
@@ -2601,6 +2631,7 @@ namespace MM2.UI
         private Image imgLiveUiCheckTick;
         private Text txtLiveUiCheckMark;
         private Image imgFpsCheckboxBox;
+        private Image imgAvoidLosSpawnCheckboxBox;
         private Image imgDebugCheckboxBox;
         private Image imgSsaoCheckboxBox;
         private Image imgEnhancedWaterCheckboxBox;
@@ -7665,14 +7696,16 @@ namespace MM2.UI
                 "  - Open Madness Arcade: Hybrid WheelCollider physics with arcade cornering & curb-climb assists.\n" +
                 "  - Authentic MM2 (AGE): Brush-tire, raycast suspension, and coupled drivetrain simulation ported from Angel Game Engine.\n\n" +
                 "• Traffic Spawn Distance:\n" +
-                "  Sets the minimum ambient traffic spawn distance (default 48 m). Max spawn, despawn, patrol cop distances, and active vehicle count scale proportionally to preserve traffic density.\n\n" +
+                "  Sets the minimum ambient traffic spawn distance (default 48 m). Max spawn, despawn, patrol cop distances, and active vehicle count scale smoothly to preserve street density.\n\n" +
+                "• Avoid Line-of-Sight Spawns:\n" +
+                "  Prevents traffic and patrol cruisers from spawning or despawning inside unobstructed camera sightlines (prefers side streets, corners, and behind buildings).\n\n" +
                 "• Debug Mode:\n" +
                 "  Displays Crash Course distance, telemetry, and damage diagnostic overlays during driving.",
                 24f,
                 86f,
                 640f,
                 596f,
-                21,
+                20,
                 TextAnchor.UpperLeft,
                 bodyWhite,
                 fontUIBold
@@ -7732,9 +7765,47 @@ namespace MM2.UI
 
             CreateSolidRect("Divider_GameplayMid", parent, 832f, 378f, 1088f, 4f, new Color32(8, 8, 52, 255));
 
+            // Avoid Line-of-Sight Spawns Checkbox
+            GameObject losChkRow = CreateUIObject("Row_ToggleAvoidLosSpawns", parent);
+            SetTopLeftRect(losChkRow.GetComponent<RectTransform>(), 910f, 414f, 880f, 64f);
+            Image losRowHit = losChkRow.AddComponent<Image>();
+            losRowHit.color = new Color(0f, 0f, 0f, 0f);
+
+            imgAvoidLosSpawnCheckboxBox = CreateSpriteImage(
+                "Box_AvoidLosSpawnsCheckbox",
+                losChkRow.transform,
+                MM2GameSession.AvoidLineOfSightTrafficSpawns ? spCheckboxCheckedGreen : spCheckboxUnchecked,
+                0f,
+                6f,
+                52f,
+                52f
+            );
+            imgAvoidLosSpawnCheckboxBox.raycastTarget = false;
+
+            CreateShadowLabel(
+                "Lbl_AvoidLosSpawnsCheckbox",
+                losChkRow.transform,
+                "AVOID LINE-OF-SIGHT SPAWNS",
+                74f,
+                4f,
+                790f,
+                56f,
+                34,
+                TextAnchor.MiddleLeft,
+                Color.white
+            );
+
+            Button losChkBtn = losChkRow.AddComponent<Button>();
+            losChkBtn.targetGraphic = losRowHit;
+            losChkBtn.onClick.AddListener(() =>
+            {
+                CloseActiveDropdown();
+                ToggleAvoidLosTrafficSpawns();
+            });
+
             // Debug Mode Checkbox
             GameObject dbgChkRow = CreateUIObject("Row_ToggleDebugMode", parent);
-            SetTopLeftRect(dbgChkRow.GetComponent<RectTransform>(), 910f, 418f, 860f, 64f);
+            SetTopLeftRect(dbgChkRow.GetComponent<RectTransform>(), 910f, 494f, 860f, 64f);
             Image dbgRowHit = dbgChkRow.AddComponent<Image>();
             dbgRowHit.color = new Color(0f, 0f, 0f, 0f);
 
@@ -8229,9 +8300,9 @@ namespace MM2.UI
             }
 
             float s = MM2GameSession.GetTrafficSpawnScale();
-            int minM = Mathf.RoundToInt(48f * s);
-            int frontM = Mathf.RoundToInt(72f * s);
-            int maxM = Mathf.RoundToInt(195f * s);
+            int minM = Mathf.RoundToInt(MM2GameSession.GetTrafficMinSpawnDist());
+            int frontM = Mathf.RoundToInt(MM2GameSession.GetTrafficFrontMinSpawnDist());
+            int maxM = Mathf.RoundToInt(MM2GameSession.GetTrafficMaxSpawnDist());
             RefreshOptionsUI();
             SetGameplayOptionsStatus($"Traffic spawn distance set to {minM} m ({s:0.00}x — front {frontM} m, max {maxM} m; saved to settings.json).");
         }
@@ -8554,6 +8625,16 @@ namespace MM2.UI
             SetVideoOptionsStatus(MM2GameSession.ShowFpsCounter
                 ? "FPS counter enabled (saved to settings.json)."
                 : "FPS counter disabled (saved to settings.json).");
+        }
+
+        private void ToggleAvoidLosTrafficSpawns()
+        {
+            MM2GameSession.AvoidLineOfSightTrafficSpawns = !MM2GameSession.AvoidLineOfSightTrafficSpawns;
+            MM2GameSession.SaveSettings();
+            RefreshOptionsUI();
+            SetGameplayOptionsStatus(MM2GameSession.AvoidLineOfSightTrafficSpawns
+                ? "Avoid line-of-sight spawns enabled: traffic spawns and despawns stay off-screen or occluded (saved to settings.json)."
+                : "Avoid line-of-sight spawns disabled: using distance-only traffic spawning (saved to settings.json).");
         }
 
         private void ToggleDebugMode()
@@ -8882,6 +8963,10 @@ namespace MM2.UI
             {
                 imgFpsCheckboxBox.sprite = MM2GameSession.ShowFpsCounter ? spCheckboxCheckedGreen : spCheckboxUnchecked;
             }
+            if (imgAvoidLosSpawnCheckboxBox != null)
+            {
+                imgAvoidLosSpawnCheckboxBox.sprite = MM2GameSession.AvoidLineOfSightTrafficSpawns ? spCheckboxCheckedGreen : spCheckboxUnchecked;
+            }
             if (imgDebugCheckboxBox != null)
             {
                 imgDebugCheckboxBox.sprite = MM2GameSession.EnableDebugMode ? spCheckboxCheckedGreen : spCheckboxUnchecked;
@@ -8943,7 +9028,7 @@ namespace MM2.UI
                     $"• Sensitivity: {MM2GameSession.SteeringSensitivity}%   •   Dead Zone: {MM2GameSession.ControllerDeadZone}%\n\n" +
                     $"GAMEPLAY OPTIONS\n" +
                     $"• Physics: {physText}\n" +
-                    $"• Traffic Spawn: {FormatTrafficSpawnDistanceLabel(MM2GameSession.TrafficSpawnDistance)}\n" +
+                    $"• Traffic Spawn: {FormatTrafficSpawnDistanceLabel(MM2GameSession.TrafficSpawnDistance)}   •   Avoid LOS Spawns: {(MM2GameSession.AvoidLineOfSightTrafficSpawns ? "On" : "Off")}\n" +
                     $"• Debug Mode: {(MM2GameSession.EnableDebugMode ? "On" : "Off")}";
 
                 if (optionsHubSummaryContentRect != null && optionsHubSummaryScrollRect != null)

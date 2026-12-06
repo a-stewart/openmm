@@ -163,7 +163,8 @@ namespace MM2.AI
         private const float BaseInitialMinSpawnDist = 26f;
         private const float BaseInitialMaxSpawnDist = 165f;
         private const float MinVehicleSpacing = 14f;
-        private const int MaxActiveTrafficVehiclesCap = 160;
+        private const int MaxActiveTrafficVehiclesCap = 90;
+        private static readonly RaycastHit[] LosHitBuffer = new RaycastHit[8];
 
         private float spawnDistanceScale = 1f;
         private float minSpawnDistFromPlayer = BaseMinSpawnDistFromPlayer;
@@ -237,13 +238,15 @@ namespace MM2.AI
         public void ApplySpawnDistanceSettings()
         {
             spawnDistanceScale = MM2GameSession.GetTrafficSpawnScale();
-            minSpawnDistFromPlayer = BaseMinSpawnDistFromPlayer * spawnDistanceScale;
-            frontMinSpawnDistFromPlayer = BaseFrontMinSpawnDistFromPlayer * spawnDistanceScale;
-            maxSpawnDistFromPlayer = BaseMaxSpawnDistFromPlayer * spawnDistanceScale;
-            despawnDistAhead = BaseDespawnDistAhead * spawnDistanceScale;
-            despawnDistBehind = BaseDespawnDistBehind * spawnDistanceScale;
-            initialMinSpawnDist = BaseInitialMinSpawnDist * spawnDistanceScale;
-            initialMaxSpawnDist = BaseInitialMaxSpawnDist * spawnDistanceScale;
+            minSpawnDistFromPlayer = MM2GameSession.GetTrafficMinSpawnDist();
+            frontMinSpawnDistFromPlayer = MM2GameSession.GetTrafficFrontMinSpawnDist();
+            maxSpawnDistFromPlayer = MM2GameSession.GetTrafficMaxSpawnDist();
+            despawnDistAhead = MM2GameSession.GetTrafficDespawnDistAhead();
+            despawnDistBehind = MM2GameSession.GetTrafficDespawnDistBehind();
+            initialMinSpawnDist = spawnDistanceScale <= 1f
+                ? BaseInitialMinSpawnDist * spawnDistanceScale
+                : BaseInitialMinSpawnDist * Mathf.Lerp(1f, spawnDistanceScale, 0.5f);
+            initialMaxSpawnDist = maxSpawnDistFromPlayer * (BaseInitialMaxSpawnDist / BaseMaxSpawnDistFromPlayer);
 
             if (aiMap == null || aiMap.DirectedRoads.Count == 0 || MM2GameSession.TrafficDensity <= 0)
             {
@@ -253,9 +256,13 @@ namespace MM2.AI
             {
                 float density01 = Mathf.Clamp01(MM2GameSession.TrafficDensity / 100f);
                 float baseCount = Mathf.Lerp(5f, 40f, density01);
-                // 2D city road area within the active spawn radius scales with spawnDistanceScale^2
+                // Bounded city grids (with coastlines, rivers, parks, and map edges) grow sub-quadratically
+                // with radius (~R^1.45), so scale vehicle count gently with the actual outer spawn radius
+                // to keep per-street density consistent without flooding downtown intersections.
+                float radiusRatio = maxSpawnDistFromPlayer / BaseMaxSpawnDistFromPlayer;
+                float densityAreaScale = Mathf.Pow(Mathf.Max(0.25f, radiusRatio), 1.45f);
                 targetVehicleCount = Mathf.Clamp(
-                    Mathf.RoundToInt(baseCount * spawnDistanceScale * spawnDistanceScale),
+                    Mathf.RoundToInt(baseCount * densityAreaScale),
                     1,
                     MaxActiveTrafficVehiclesCap);
             }
@@ -269,6 +276,65 @@ namespace MM2.AI
                 }
                 activeAgents.RemoveAt(lastIdx);
             }
+        }
+
+        /// <summary>
+        /// Returns true if <paramref name="worldPos"/> lies inside the active main camera's viewport
+        /// (with a small edge margin) within <paramref name="maxVisibleDist"/> and has an unobstructed
+        /// line of sight past static city geometry (buildings/terrain).
+        /// </summary>
+        public static bool IsPointInCameraLineOfSight(
+            Vector3 worldPos,
+            float maxVisibleDist,
+            Transform playerRoot,
+            Transform ignoreRoot = null)
+        {
+            Camera cam = Camera.main;
+            if (cam == null) return false;
+
+            Vector3 targetPos = worldPos + Vector3.up * 1.15f;
+            Vector3 camPos = cam.transform.position;
+            Vector3 toTarget = targetPos - camPos;
+            float distSq = toTarget.sqrMagnitude;
+            if (distSq > maxVisibleDist * maxVisibleDist) return false;
+            if (distSq < 4f) return true;
+
+            Vector3 vp = cam.WorldToViewportPoint(targetPos);
+            if (vp.z <= 0.1f || vp.x < -0.08f || vp.x > 1.08f || vp.y < -0.08f || vp.y > 1.08f)
+            {
+                return false;
+            }
+
+            float dist = Mathf.Sqrt(distSq);
+            float rayLen = dist - 2.0f;
+            if (rayLen <= 0.5f) return true;
+
+            Vector3 dir = toTarget / dist;
+            int hitCount = Physics.RaycastNonAlloc(
+                camPos,
+                dir,
+                LosHitBuffer,
+                rayLen,
+                Physics.DefaultRaycastLayers,
+                QueryTriggerInteraction.Ignore);
+
+            Transform playerRootActual = playerRoot != null ? playerRoot.root : null;
+            Transform ignoreRootActual = ignoreRoot != null ? ignoreRoot.root : null;
+
+            for (int i = 0; i < hitCount; i++)
+            {
+                Collider col = LosHitBuffer[i].collider;
+                if (col == null) continue;
+                // Only static world geometry (buildings, hills, bridges, tunnels) counts as an occluder
+                if (col.attachedRigidbody != null) continue;
+                Transform hitRoot = col.transform.root;
+                if (playerRootActual != null && hitRoot == playerRootActual) continue;
+                if (ignoreRootActual != null && hitRoot == ignoreRootActual) continue;
+                if (col.GetComponentInParent<MM2.Archive.MM2BangerProp>() != null) continue;
+                return false;
+            }
+
+            return true;
         }
 
         public void ClearTraffic()
@@ -314,6 +380,15 @@ namespace MM2.AI
             if (playerForward.sqrMagnitude > 0.001f) playerForward.Normalize();
             else playerForward = Vector3.forward;
 
+            bool avoidLos = MM2GameSession.AvoidLineOfSightTrafficSpawns;
+            Vector3 viewForward = playerForward;
+            if (avoidLos && Camera.main != null)
+            {
+                Vector3 camFwd = Camera.main.transform.forward;
+                camFwd.y = 0f;
+                if (camFwd.sqrMagnitude > 0.001f) viewForward = camFwd.normalized;
+            }
+
             // Periodically spawn missing vehicles up to targetVehicleCount
             spawnCheckTimer -= dt;
             if (spawnCheckTimer <= 0f)
@@ -330,15 +405,25 @@ namespace MM2.AI
                 MM2AmbientVehicleAgent agent = activeAgents[i];
                 if (agent == null) continue;
 
-                Vector3 toAgent = agent.transform.position - playerPos;
+                Vector3 agentPos = agent.transform.position;
+                Vector3 toAgent = agentPos - playerPos;
                 float distSq = toAgent.sqrMagnitude;
-                float forwardDot = Vector3.Dot(toAgent.normalized, playerForward);
+                float forwardDot = Vector3.Dot(toAgent.normalized, viewForward);
                 float maxAllowedDist = forwardDot >= -0.15f ? despawnDistAhead : despawnDistBehind;
 
                 if (distSq > maxAllowedDist * maxAllowedDist)
                 {
-                    TrySpawnOrPlaceAgent(agent, initialPopulate: false);
-                    continue;
+                    // When AvoidLineOfSightTrafficSpawns is enabled, never vanish a car that only fell
+                    // inside the shorter behind-threshold due to turning while it is still visibly in frame.
+                    bool stillVisibleInTurnBand =
+                        avoidLos &&
+                        distSq <= despawnDistAhead * despawnDistAhead &&
+                        IsPointInCameraLineOfSight(agentPos, despawnDistAhead, playerTransform, agent.transform);
+                    if (!stillVisibleInTurnBand)
+                    {
+                        TrySpawnOrPlaceAgent(agent, initialPopulate: false);
+                        continue;
+                    }
                 }
 
                 if (agent.IsKnockedOffRail)
@@ -493,10 +578,19 @@ namespace MM2.AI
                 }
 
                 // Recycle flipped or stranded wrecks once clear of the immediate vicinity
-                if ((agent.KnockedTimer > 6.5f && distSqToPlayer > 28f * 28f) ||
-                    (agent.KnockedTimer > 12.0f && distSqToPlayer > 14f * 14f))
+                bool readyByTimer =
+                    (agent.KnockedTimer > 6.5f && distSqToPlayer > 28f * 28f) ||
+                    (agent.KnockedTimer > 12.0f && distSqToPlayer > 14f * 14f);
+                if (readyByTimer)
                 {
-                    TrySpawnOrPlaceAgent(agent, initialPopulate: false);
+                    bool blockedByLos =
+                        MM2GameSession.AvoidLineOfSightTrafficSpawns &&
+                        !(agent.KnockedTimer > 45f && distSqToPlayer > 140f * 140f) &&
+                        IsPointInCameraLineOfSight(agent.transform.position, despawnDistAhead, playerTransform, agent.transform);
+                    if (!blockedByLos)
+                    {
+                        TrySpawnOrPlaceAgent(agent, initialPopulate: false);
+                    }
                 }
             }
         }
@@ -1206,7 +1300,15 @@ namespace MM2.AI
 
             if (agent.NextRoad == null)
             {
-                // Dead-end intersection: recycle vehicle onto a new road
+                // Dead-end intersection: avoid popping out right in front of the camera when LOS protection is enabled
+                if (MM2GameSession.AvoidLineOfSightTrafficSpawns &&
+                    IsPointInCameraLineOfSight(agent.transform.position, despawnDistAhead, playerTransform, agent.transform))
+                {
+                    agent.CurrentSpeed = 0f;
+                    agent.IsBraking = true;
+                    agent.DistanceAlongRoad = Mathf.Max(0f, agent.CurrentRoad.TotalLength - 1.5f);
+                    return;
+                }
                 TrySpawnOrPlaceAgent(agent, initialPopulate: false);
                 return;
             }
@@ -1398,8 +1500,18 @@ namespace MM2.AI
             if (playerFwd.sqrMagnitude > 0.001f) playerFwd.Normalize();
             else playerFwd = Vector3.forward;
 
+            bool avoidLos = !initialPopulate && MM2GameSession.AvoidLineOfSightTrafficSpawns;
+            Vector3 viewFwd = playerFwd;
+            if (avoidLos && Camera.main != null)
+            {
+                Vector3 camFwd = Camera.main.transform.forward;
+                camFwd.y = 0f;
+                if (camFwd.sqrMagnitude > 0.001f) viewFwd = camFwd.normalized;
+            }
+
             float minDist = initialPopulate ? initialMinSpawnDist : minSpawnDistFromPlayer;
             float maxDist = initialPopulate ? initialMaxSpawnDist : maxSpawnDistFromPlayer;
+            float farFallbackDist = Mathf.Max(frontMinSpawnDistFromPlayer, maxDist * 0.78f);
 
             int roadCount = aiMap.DirectedRoads.Count;
             MM2AiMapData.BaiDirectedRoad chosenRoad = null;
@@ -1410,7 +1522,9 @@ namespace MM2.AI
             Vector3 spawnUp = Vector3.up;
 
             // Sample candidate roads around the player
-            int maxAttempts = Mathf.Clamp(Mathf.RoundToInt(90f / Mathf.Min(1f, spawnDistanceScale)), 90, 180);
+            int baseAttempts = avoidLos ? 120 : 90;
+            int maxAttempts = Mathf.Clamp(Mathf.RoundToInt(baseAttempts / Mathf.Min(1f, spawnDistanceScale)), baseAttempts, 200);
+            int strictLosAttempts = Mathf.RoundToInt(maxAttempts * 0.78f);
             for (int attempt = 0; attempt < maxAttempts; attempt++)
             {
                 MM2AiMapData.BaiDirectedRoad road = aiMap.DirectedRoads[rng.Next(roadCount)];
@@ -1436,7 +1550,7 @@ namespace MM2.AI
                     continue;
                 }
 
-                float fwdDot = Vector3.Dot(toCandidate.normalized, playerFwd);
+                float fwdDot = Vector3.Dot(toCandidate.normalized, viewFwd);
                 if (initialPopulate)
                 {
                     // Prefer roads ahead of the player's starting orientation so traffic is visible along the street ahead
@@ -1452,10 +1566,27 @@ namespace MM2.AI
                     {
                         continue;
                     }
-                    // Avoid popping directly in close front line-of-sight
-                    if (fwdDot > 0.65f && distSq < frontMinSpawnDistFromPlayer * frontMinSpawnDistFromPlayer)
+
+                    if (avoidLos)
                     {
-                        continue;
+                        // Avoid popping in inside unobstructed camera sightlines; prefer side streets,
+                        // corners behind buildings, or off-screen roads. On wide-open highways where no
+                        // occluded candidate exists, fall back only to far-away spawns (>= 78% of maxDist).
+                        if (IsPointInCameraLineOfSight(candidatePos, maxDist, playerTransform))
+                        {
+                            if (attempt < strictLosAttempts || distSq < farFallbackDist * farFallbackDist)
+                            {
+                                continue;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        // Classic distance-only front cone check
+                        if (fwdDot > 0.65f && distSq < frontMinSpawnDistFromPlayer * frontMinSpawnDistFromPlayer)
+                        {
+                            continue;
+                        }
                     }
                 }
 

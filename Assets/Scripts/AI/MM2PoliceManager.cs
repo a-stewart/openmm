@@ -516,7 +516,7 @@ namespace MM2.AI
         {
             // Recycle patrol cop if too far from player
             float distSqToPlayer = (cop.transform.position - playerTransform.position).sqrMagnitude;
-            float copRecycleDist = 235f * MM2GameSession.GetTrafficSpawnScale();
+            float copRecycleDist = MM2GameSession.GetTrafficDespawnDistAhead();
             if (distSqToPlayer > copRecycleDist * copRecycleDist)
             {
                 TryPlacePatrolCopOnRoad(cop, initialSpawn: false);
@@ -547,6 +547,14 @@ namespace MM2.AI
                 MM2AiMapData.BaiDirectedRoad next = aiMap.ChooseNextOutgoingRoad(cop.CurrentRoad, rng);
                 if (next == null)
                 {
+                    if (MM2GameSession.AvoidLineOfSightTrafficSpawns &&
+                        MM2TrafficManager.IsPointInCameraLineOfSight(cop.transform.position, copRecycleDist, playerTransform, cop.transform))
+                    {
+                        cop.CurrentSpeed = 0f;
+                        cop.IsBraking = true;
+                        cop.DistanceAlongRoad = Mathf.Max(0f, cop.CurrentRoad.TotalLength - 1.5f);
+                        return;
+                    }
                     TryPlacePatrolCopOnRoad(cop, initialSpawn: false);
                     return;
                 }
@@ -1283,8 +1291,18 @@ namespace MM2.AI
 
             Vector3 playerPos = playerTransform.position;
             int roadCount = aiMap.DirectedRoads.Count;
+            bool avoidLos = !initialSpawn && MM2GameSession.AvoidLineOfSightTrafficSpawns;
+            float maxD = MM2GameSession.GetTrafficMaxSpawnDist();
+            float baseMin = initialSpawn ? 55f : 70f;
+            float spawnScale = MM2GameSession.GetTrafficSpawnScale();
+            float minD = spawnScale <= 1f
+                ? baseMin * spawnScale
+                : Mathf.Min(maxD - 40f, MM2GameSession.GetTrafficMinSpawnDist() + (baseMin - 48f));
+            float farFallbackDist = Mathf.Max(minD, maxD * 0.78f);
+            int maxAttempts = avoidLos ? 60 : 35;
+            int strictLosAttempts = Mathf.RoundToInt(maxAttempts * 0.75f);
 
-            for (int attempt = 0; attempt < 35; attempt++)
+            for (int attempt = 0; attempt < maxAttempts; attempt++)
             {
                 MM2AiMapData.BaiDirectedRoad road = aiMap.DirectedRoads[rng.Next(roadCount)];
                 if (road.LaneCount == 0 || road.TotalLength < 12f) continue;
@@ -1294,10 +1312,15 @@ namespace MM2.AI
                 road.SampleLanePose(lane, distAlong, out Vector3 pos, out Vector3 fwd, out Vector3 up);
 
                 float distSq = (pos - playerPos).sqrMagnitude;
-                float spawnScale = MM2GameSession.GetTrafficSpawnScale();
-                float minD = (initialSpawn ? 55f : 70f) * spawnScale;
-                float maxD = 195f * spawnScale;
                 if (distSq < minD * minD || distSq > maxD * maxD) continue;
+
+                if (avoidLos && MM2TrafficManager.IsPointInCameraLineOfSight(pos, maxD, playerTransform, cop != null ? cop.transform : null))
+                {
+                    if (attempt < strictLosAttempts || distSq < farFallbackDist * farFallbackDist)
+                    {
+                        continue;
+                    }
+                }
 
                 cop.CurrentRoad = road;
                 cop.CurrentLane = lane;
