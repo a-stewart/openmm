@@ -82,6 +82,7 @@ namespace MM2.Archive
             public bool IsRoadOrSidewalk;
             public bool IsGlowOrLamp;
             public bool IsWater;
+            public bool IsFacadeEligible;
             public float BaseSmoothness;
             public bool HasAnimatedSequence;
             public float AnimFps;
@@ -117,6 +118,9 @@ namespace MM2.Archive
         private static readonly List<RegisteredMaterialEntry> animatedMaterials = new List<RegisteredMaterialEntry>(32);
         private static readonly List<RegisteredMaterialEntry> waterMaterials = new List<RegisteredMaterialEntry>(16);
         private static Texture2D proceduralWaterNormalMap;
+        private static Texture2D proceduralAsphaltNormalMap;
+        private static Texture2D proceduralFacadeNormalMap;
+        private static Texture2D proceduralRainPuddleMap;
         private static Material cachedHorizonWaterMaterial;
         private static readonly Dictionary<Material, RegisteredMaterialEntry> registeredByMaterial =
             new Dictionary<Material, RegisteredMaterialEntry>();
@@ -245,6 +249,16 @@ namespace MM2.Archive
             bool hasAnim = VariantTextureExists($"{cleanBase}-0002") || VariantTextureExists($"{cleanBase}-0002_ni");
             float animFps = hasAnim ? ResolveMovieFps(cleanBase) : 0f;
 
+            bool isFacadeEligible =
+                !isRoadOrSw &&
+                !isWater &&
+                !isGlowOrLamp &&
+                !hasAnim &&
+                mat.renderQueue < 2500 &&
+                !mat.IsKeywordEnabled("_ALPHATEST_ON") &&
+                mat.HasProperty("_BumpMap") &&
+                !IsNonMasonryTextureName(cleanBase);
+
             var entry = new RegisteredMaterialEntry
             {
                 Material = mat,
@@ -252,6 +266,7 @@ namespace MM2.Archive
                 IsRoadOrSidewalk = isRoadOrSw,
                 IsGlowOrLamp = isGlowOrLamp,
                 IsWater = isWater,
+                IsFacadeEligible = isFacadeEligible,
                 BaseSmoothness = baseSmooth,
                 HasAnimatedSequence = hasAnim,
                 AnimFps = animFps
@@ -280,6 +295,25 @@ namespace MM2.Archive
                    cleanBase.StartsWith("t_water", StringComparison.OrdinalIgnoreCase) ||
                    cleanBase.Equals("water", StringComparison.OrdinalIgnoreCase) ||
                    cleanBase.Equals("ocean", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsNonMasonryTextureName(string cleanBase)
+        {
+            if (string.IsNullOrEmpty(cleanBase)) return true;
+            return cleanBase.StartsWith("sky", StringComparison.OrdinalIgnoreCase) ||
+                   cleanBase.IndexOf("tree", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   cleanBase.IndexOf("leaf", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   cleanBase.IndexOf("foliage", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   cleanBase.IndexOf("bush", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   cleanBase.IndexOf("hedge", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   cleanBase.IndexOf("grass", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   cleanBase.IndexOf("lawn", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   cleanBase.IndexOf("glass", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   cleanBase.IndexOf("fence", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   cleanBase.IndexOf("sign", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   cleanBase.IndexOf("shadow", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   cleanBase.StartsWith("fx", StringComparison.OrdinalIgnoreCase) ||
+                   cleanBase.StartsWith("ptx_", StringComparison.OrdinalIgnoreCase);
         }
 
         public static int ParseTimeOfDayIndex(string timeOfDay)
@@ -2115,6 +2149,244 @@ namespace MM2.Archive
             }
         }
 
+        // =====================================================================
+        // OPT-IN PROCEDURAL SURFACE NORMAL MAPS & RAINY WET-ROAD PUDDLES
+        // =====================================================================
+        private static float HashTile2D(int x, int y, int period, int seed)
+        {
+            int px = ((x % period) + period) % period;
+            int py = ((y % period) + period) % period;
+            uint h = (uint)(px * 374761393 + py * 668265263 + seed * 1442695041);
+            h = (h ^ (h >> 13)) * 1274126177u;
+            h ^= (h >> 16);
+            return (h & 0x00FFFFFFu) / 16777215f;
+        }
+
+        private static float TileValueNoise(float u, float v, int period, int seed)
+        {
+            float fx = u * period;
+            float fy = v * period;
+            int ix = Mathf.FloorToInt(fx);
+            int iy = Mathf.FloorToInt(fy);
+            float tx = fx - ix;
+            float ty = fy - iy;
+            tx = tx * tx * (3f - 2f * tx);
+            ty = ty * ty * (3f - 2f * ty);
+
+            float a = HashTile2D(ix, iy, period, seed);
+            float b = HashTile2D(ix + 1, iy, period, seed);
+            float c = HashTile2D(ix, iy + 1, period, seed);
+            float d = HashTile2D(ix + 1, iy + 1, period, seed);
+            return Mathf.Lerp(Mathf.Lerp(a, b, tx), Mathf.Lerp(c, d, tx), ty);
+        }
+
+        private static Texture2D BuildNormalMapFromHeightField(string name, int size, float[] heights, float strength)
+        {
+            Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, mipChain: true, linear: true)
+            {
+                name = name,
+                wrapMode = TextureWrapMode.Repeat,
+                filterMode = FilterMode.Trilinear,
+                anisoLevel = GetConfiguredAnisoLevel()
+            };
+
+            Color[] pixels = new Color[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                int ym = (y - 1 + size) % size;
+                int yp = (y + 1) % size;
+                for (int x = 0; x < size; x++)
+                {
+                    int xm = (x - 1 + size) % size;
+                    int xp = (x + 1) % size;
+                    float dx = (heights[y * size + xp] - heights[y * size + xm]) * strength;
+                    float dy = (heights[yp * size + x] - heights[ym * size + x]) * strength;
+                    Vector3 n = new Vector3(-dx, -dy, 1f).normalized;
+                    pixels[y * size + x] = new Color(n.x * 0.5f + 0.5f, n.y * 0.5f + 0.5f, n.z * 0.5f + 0.5f, 1f);
+                }
+            }
+
+            tex.SetPixels(pixels);
+            tex.Apply(updateMipmaps: true, makeNoLongerReadable: true);
+            return tex;
+        }
+
+        private static Texture2D GetOrCreateAsphaltNormalMap()
+        {
+            if (proceduralAsphaltNormalMap != null) return proceduralAsphaltNormalMap;
+
+            const int Size = 128;
+            float[] heights = new float[Size * Size];
+            for (int y = 0; y < Size; y++)
+            {
+                float v = y / (float)Size;
+                for (int x = 0; x < Size; x++)
+                {
+                    float u = x / (float)Size;
+                    float macro = TileValueNoise(u, v, 8, 11) * 0.35f;
+                    float mid = TileValueNoise(u, v, 24, 29) * 0.35f;
+                    float grain = HashTile2D(x, y, Size, 73) * 0.30f;
+                    heights[y * Size + x] = macro + mid + grain;
+                }
+            }
+
+            proceduralAsphaltNormalMap = BuildNormalMapFromHeightField("MM2_ProceduralAsphaltNormal", Size, heights, 1.8f);
+            return proceduralAsphaltNormalMap;
+        }
+
+        private static Texture2D GetOrCreateFacadeNormalMap()
+        {
+            if (proceduralFacadeNormalMap != null) return proceduralFacadeNormalMap;
+
+            const int Size = 128;
+            float[] heights = new float[Size * Size];
+            for (int y = 0; y < Size; y++)
+            {
+                float v = y / (float)Size;
+                int courseRow = (y / 8) % 16;
+                bool horizMortar = (y % 8) == 0;
+                int brickOffset = (courseRow & 1) == 0 ? 0 : 8;
+                for (int x = 0; x < Size; x++)
+                {
+                    float u = x / (float)Size;
+                    bool vertMortar = ((x + brickOffset) % 16) == 0;
+                    float mortar = (horizMortar || vertMortar) ? -0.22f : 0.08f;
+                    float stoneRelief = TileValueNoise(u, v, 16, 107) * 0.45f;
+                    float finePlaster = TileValueNoise(u, v, 32, 191) * 0.25f;
+                    heights[y * Size + x] = mortar + stoneRelief + finePlaster;
+                }
+            }
+
+            proceduralFacadeNormalMap = BuildNormalMapFromHeightField("MM2_ProceduralFacadeNormal", Size, heights, 1.35f);
+            return proceduralFacadeNormalMap;
+        }
+
+        private static Texture2D GetOrCreateRainPuddleMap()
+        {
+            if (proceduralRainPuddleMap != null) return proceduralRainPuddleMap;
+
+            const int Size = 128;
+            Texture2D tex = new Texture2D(Size, Size, TextureFormat.RGBA32, mipChain: true, linear: true)
+            {
+                name = "MM2_ProceduralRainPuddleMap",
+                wrapMode = TextureWrapMode.Repeat,
+                filterMode = FilterMode.Trilinear,
+                anisoLevel = GetConfiguredAnisoLevel()
+            };
+
+            Color[] pixels = new Color[Size * Size];
+            for (int y = 0; y < Size; y++)
+            {
+                float v = y / (float)Size;
+                for (int x = 0; x < Size; x++)
+                {
+                    float u = x / (float)Size;
+                    // Seamless multi-octave puddle mask: broad organic puddles + crisp edges
+                    float n1 = TileValueNoise(u, v, 3, 307);
+                    float n2 = TileValueNoise(u, v, 6, 409);
+                    float n3 = TileValueNoise(u, v, 12, 521);
+                    float mask = n1 * 0.56f + n2 * 0.30f + n3 * 0.14f;
+                    float puddle01 = Mathf.SmoothStep(0.45f, 0.59f, mask);
+
+                    // R = metallic (0.0 damp tarmac -> 0.14 wet puddle specular boost)
+                    // A = smoothness (0.18 dark damp tarmac -> 0.90 glossy sky-reflecting puddle)
+                    float metallic = Mathf.Lerp(0.0f, 0.14f, puddle01);
+                    float smoothness = Mathf.Lerp(0.18f, 0.90f, puddle01);
+                    pixels[y * Size + x] = new Color(metallic, metallic, metallic, smoothness);
+                }
+            }
+
+            tex.SetPixels(pixels);
+            tex.Apply(updateMipmaps: true, makeNoLongerReadable: true);
+            proceduralRainPuddleMap = tex;
+            return proceduralRainPuddleMap;
+        }
+
+        private static void ApplySurfaceDetailToEntry(RegisteredMaterialEntry entry, bool isRainy, bool isFoggy)
+        {
+            if (entry == null || entry.Material == null || entry.IsWater) return;
+
+            Material mat = entry.Material;
+            int mode = Mathf.Clamp(MM2GameSession.SurfaceDetailMode, 0, 2);
+
+            if (entry.IsRoadOrSidewalk)
+            {
+                if (mode >= 1)
+                {
+                    Texture2D asphaltNormal = GetOrCreateAsphaltNormalMap();
+                    mat.EnableKeyword("_NORMALMAP");
+                    if (mat.HasProperty("_BumpMap")) mat.SetTexture("_BumpMap", asphaltNormal);
+                    if (mat.HasProperty("_BumpScale")) mat.SetFloat("_BumpScale", isRainy ? 0.24f : 0.36f);
+                }
+                else
+                {
+                    mat.DisableKeyword("_NORMALMAP");
+                    if (mat.HasProperty("_BumpMap")) mat.SetTexture("_BumpMap", null);
+                }
+
+                if (mode >= 2 && isRainy && mat.HasProperty("_MetallicGlossMap"))
+                {
+                    Texture2D puddleMap = GetOrCreateRainPuddleMap();
+                    mat.DisableKeyword("_SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A");
+                    mat.EnableKeyword("_METALLICSPECGLOSSMAP");
+                    mat.SetTexture("_MetallicGlossMap", puddleMap);
+                    if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", 1.0f);
+                    if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", 1.0f);
+                }
+                else
+                {
+                    mat.DisableKeyword("_METALLICSPECGLOSSMAP");
+                    if (mat.HasProperty("_MetallicGlossMap")) mat.SetTexture("_MetallicGlossMap", null);
+                    if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", 0f);
+                    if (mat.HasProperty("_Smoothness"))
+                    {
+                        float wetSmooth = isRainy ? 0.22f : (isFoggy ? 0.14f : entry.BaseSmoothness);
+                        mat.SetFloat("_Smoothness", wetSmooth);
+                    }
+                }
+            }
+            else if (entry.IsFacadeEligible)
+            {
+                if (mode >= 1)
+                {
+                    Texture2D facadeNormal = GetOrCreateFacadeNormalMap();
+                    mat.EnableKeyword("_NORMALMAP");
+                    if (mat.HasProperty("_BumpMap")) mat.SetTexture("_BumpMap", facadeNormal);
+                    if (mat.HasProperty("_BumpScale")) mat.SetFloat("_BumpScale", 0.30f);
+                }
+                else
+                {
+                    mat.DisableKeyword("_NORMALMAP");
+                    if (mat.HasProperty("_BumpMap")) mat.SetTexture("_BumpMap", null);
+                }
+            }
+        }
+
+        public static void RefreshSurfaceDetailMaterials()
+        {
+            EnsureSceneMaterialsRegistered();
+            bool isRainy = (CurrentWeatherIndex == 3);
+            bool isFoggy = (CurrentWeatherIndex == 2);
+
+            RenderSettings.reflectionIntensity = isRainy
+                ? (MM2GameSession.SurfaceDetailMode >= 2 ? 0.50f : 0.20f)
+                : (isFoggy ? 0.35f : 0.72f);
+
+            for (int i = registeredMaterials.Count - 1; i >= 0; i--)
+            {
+                RegisteredMaterialEntry entry = registeredMaterials[i];
+                if (entry == null || entry.Material == null)
+                {
+                    registeredMaterials.RemoveAt(i);
+                    continue;
+                }
+                if (!entry.IsWater)
+                {
+                    ApplySurfaceDetailToEntry(entry, isRainy, isFoggy);
+                }
+            }
+        }
+
         private static void ApplyDynamicMaterialVariants(int todIdx, int weathIdx)
         {
             EnsureSceneMaterialsRegistered();
@@ -2124,9 +2396,11 @@ namespace MM2.Archive
             bool isRainy = (weathIdx == 3);
             bool isFoggy = (weathIdx == 2);
 
-            // Dial back default skybox environment reflection in Rainy/Foggy weather so wet roads
-            // stay dark damp tarmac instead of reflecting a bright pale-blue skybox sheet.
-            RenderSettings.reflectionIntensity = isRainy ? 0.20f : (isFoggy ? 0.35f : 0.72f);
+            // Dial back default skybox environment reflection in Rainy/Foggy weather so classic wet roads
+            // stay dark damp tarmac; when Rain Puddles are enabled, allow sky reflections on 0.90-smoothness puddles.
+            RenderSettings.reflectionIntensity = isRainy
+                ? (MM2GameSession.SurfaceDetailMode >= 2 ? 0.50f : 0.20f)
+                : (isFoggy ? 0.35f : 0.72f);
 
             for (int i = registeredMaterials.Count - 1; i >= 0; i--)
             {
@@ -2195,18 +2469,14 @@ namespace MM2.Archive
                     if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", appliedTex);
                 }
 
-                // Subtle wet road sheen in Rainy / Foggy weather without washing out asphalt to grey
+                // Procedural water wave normals OR surface detail normals / rainy wet-road puddles
                 if (entry.IsWater)
                 {
                     ApplyEnhancedWaterToMaterial(mat, entry.BaseSmoothness, todIdx, isHorizonWater: false);
                 }
-                else if (mat.HasProperty("_Smoothness"))
+                else
                 {
-                    if (entry.IsRoadOrSidewalk)
-                    {
-                        float wetSmooth = isRainy ? 0.22f : (isFoggy ? 0.14f : entry.BaseSmoothness);
-                        mat.SetFloat("_Smoothness", wetSmooth);
-                    }
+                    ApplySurfaceDetailToEntry(entry, isRainy, isFoggy);
                 }
 
                 // Nighttime emission on _ni building windows, signs, and streetlamp bulbs

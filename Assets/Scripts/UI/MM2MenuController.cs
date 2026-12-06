@@ -229,6 +229,7 @@ namespace MM2.UI
         public int HdrBloomMode = 0; // 0 = Off, 1 = Low, 2 = Medium, 3 = High
         public bool EnableEnhancedWater = false;
         public int DynamicVehicleLightsMode = 0; // 0 = Off (Classic), 1 = Player Only, 2 = Player + AI
+        public int SurfaceDetailMode = 0; // 0 = Off, 1 = Normals Only, 2 = Normals + Puddles
         public int RoomVisibilityMode = 1; // 0 = Visible CPVS Rooms (MM2 Default), 1 = 2 Hops (Extended), 2 = 3 Hops, 3 = Full Map
         public int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
         public int TrafficSpawnDistance = 48; // Min spawn distance in meters (48 = 1.0x default; scales max/despawn & density proportionally)
@@ -290,6 +291,7 @@ namespace MM2.UI
         public static int HdrBloomMode = 0; // 0 = Off, 1 = Low, 2 = Medium, 3 = High
         public static bool EnableEnhancedWater = false;
         public static int DynamicVehicleLightsMode = 0; // 0 = Off (Classic), 1 = Player Only, 2 = Player + AI
+        public static int SurfaceDetailMode = 0; // 0 = Off, 1 = Normals Only, 2 = Normals + Puddles
         public static int RoomVisibilityMode = 1; // 0 = Visible CPVS Rooms (MM2 Default), 1 = 2 Hops (Extended), 2 = 3 Hops, 3 = Full Map
         public static int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
         public const int DefaultTrafficSpawnDistance = 48;
@@ -408,6 +410,7 @@ namespace MM2.UI
                         HdrBloomMode = Mathf.Clamp(data.HdrBloomMode, 0, 3);
                         EnableEnhancedWater = data.EnableEnhancedWater;
                         DynamicVehicleLightsMode = Mathf.Clamp(data.DynamicVehicleLightsMode, 0, 2);
+                        SurfaceDetailMode = Mathf.Clamp(data.SurfaceDetailMode, 0, 2);
                         RoomVisibilityMode = Mathf.Clamp(data.RoomVisibilityMode, 0, 3);
                         PhysicsEngine = Mathf.Clamp(data.PhysicsEngine, 0, 1);
                         TrafficSpawnDistance = data.TrafficSpawnDistance > 0
@@ -487,6 +490,7 @@ namespace MM2.UI
                     HdrBloomMode = Mathf.Clamp(HdrBloomMode, 0, 3),
                     EnableEnhancedWater = EnableEnhancedWater,
                     DynamicVehicleLightsMode = Mathf.Clamp(DynamicVehicleLightsMode, 0, 2),
+                    SurfaceDetailMode = Mathf.Clamp(SurfaceDetailMode, 0, 2),
                     RoomVisibilityMode = Mathf.Clamp(RoomVisibilityMode, 0, 3),
                     PhysicsEngine = Mathf.Clamp(PhysicsEngine, 0, 1),
                     TrafficSpawnDistance = Mathf.Clamp(TrafficSpawnDistance, MinTrafficSpawnDistance, MaxTrafficSpawnDistance),
@@ -2574,6 +2578,7 @@ namespace MM2.UI
         private Text txtVehicleReflectionsValue;
         private Text txtHdrBloomValue;
         private Text txtDynamicLightsValue;
+        private Text txtSurfaceDetailValue;
         private GameObject videoTabDisplayRoot;
         private GameObject videoTabGraphicsRoot;
         private Image imgVideoTabDisplayBg;
@@ -2634,6 +2639,8 @@ namespace MM2.UI
         private int idxHdrBloom = 0;
         private static readonly string[] dynamicLightsLabels = { "Off (Classic)", "Player Only", "Player + AI" };
         private int idxDynamicLights = 0;
+        private static readonly string[] surfaceDetailLabels = { "Off", "Normals Only", "Normals + Puddles" };
+        private int idxSurfaceDetail = 0;
         private static readonly string[] physicsEngineLabels = { "Open Madness Arcade", "Authentic MM2 (AGE)" };
         private int idxPhysicsEngine = 0;
         private static readonly int[] trafficSpawnDistancePresets = { 32, 40, 48, 64, 80, 96, 120, 144, 168, 192 };
@@ -6859,6 +6866,7 @@ namespace MM2.UI
                     "• HDR & Bloom: Enables HDR rendering with ACES Filmic tonemapping and selective bloom on headlights, brake lights, sirens, neon billboards, and night windows (Off keeps LDR rendering for lowest bandwidth).\n\n" +
                     "• Enhanced Water: Adds scrolling procedural wave normals, grazing-angle reflections, and sparkling sun glints to bays, rivers, lakes, and horizon water (Off uses classic matte water for zero cost).\n\n" +
                     "• Dynamic Lights: Off (classic headlights), Player Only (brighter wide-pool headlights, rear brake/reverse ground glow, and player siren strobes), or Player + AI (also boosts police pursuit strobes and projects pooled night/storm headlights onto roads from nearby traffic, cops, and opponents).\n\n" +
+                    "• Surface Detail: Off (zero cost), Normals Only (procedural asphalt grain on roads and subtle masonry relief on building facades), or Normals + Puddles (adds glossy reflective rain puddles across roads and sidewalks during Rainy weather).\n\n" +
                     "• Ambient Occlusion (SSAO): Adds soft contact shading in corners and crevices (off by default for maximum 4K frame rate).\n\n" +
                     "• Live 3D UI Background: Renders a live 3D city flyover behind the menu screens.\n\n" +
                     "• Show FPS Counter: Displays a real-time frame rate counter in the top-right corner during gameplay.";
@@ -7138,6 +7146,24 @@ namespace MM2.UI
                 getCurrentIndex: () => idxDynamicLights,
                 onSelectIndex: SetDynamicLightsModeIndex,
                 getOptionsDynamic: () => dynamicLightsLabels
+            );
+
+            idxSurfaceDetail = Mathf.Clamp(MM2GameSession.SurfaceDetailMode, 0, surfaceDetailLabels.Length - 1);
+            CreateShadowLabel("Lbl_SurfaceDetail", videoTabGraphicsRoot.transform, "SURFACE DETAIL", 860f, 646f, 330f, 60f, 34, TextAnchor.MiddleRight, Color.white);
+            txtSurfaceDetailValue = CreateSelectorBoxWithSteppers(
+                videoTabGraphicsRoot.transform,
+                "Selector_SurfaceDetail",
+                1215f,
+                646f,
+                580f,
+                60f,
+                surfaceDetailLabels[idxSurfaceDetail],
+                onUp: () => CycleSurfaceDetailMode(-1),
+                onDown: () => CycleSurfaceDetailMode(1),
+                options: surfaceDetailLabels,
+                getCurrentIndex: () => idxSurfaceDetail,
+                onSelectIndex: SetSurfaceDetailModeIndex,
+                getOptionsDynamic: () => surfaceDetailLabels
             );
 
             SelectVideoOptionsTab(0);
@@ -8658,6 +8684,21 @@ namespace MM2.UI
             SetVideoOptionsStatus($"Dynamic vehicle lights set to {dynamicLightsLabels[idxDynamicLights]} (saved to settings.json).");
         }
 
+        private void CycleSurfaceDetailMode(int dir)
+        {
+            SetSurfaceDetailModeIndex((idxSurfaceDetail + dir + surfaceDetailLabels.Length) % surfaceDetailLabels.Length);
+        }
+
+        private void SetSurfaceDetailModeIndex(int idx)
+        {
+            idxSurfaceDetail = Mathf.Clamp(idx, 0, surfaceDetailLabels.Length - 1);
+            MM2GameSession.SurfaceDetailMode = idxSurfaceDetail;
+            MM2GameSession.SaveSettings();
+            MM2EnvironmentManager.RefreshSurfaceDetailMaterials();
+            RefreshOptionsUI();
+            SetVideoOptionsStatus($"Surface detail set to {surfaceDetailLabels[idxSurfaceDetail]} (saved to settings.json).");
+        }
+
         private void RefreshOptionsUI()
         {
             if (txtDisplayValue != null && idxDisplay >= 0 && idxDisplay < displayLabels.Length)
@@ -8721,6 +8762,12 @@ namespace MM2.UI
             if (txtDynamicLightsValue != null && idxDynamicLights >= 0 && idxDynamicLights < dynamicLightsLabels.Length)
             {
                 txtDynamicLightsValue.text = dynamicLightsLabels[idxDynamicLights];
+            }
+
+            idxSurfaceDetail = Mathf.Clamp(MM2GameSession.SurfaceDetailMode, 0, surfaceDetailLabels.Length - 1);
+            if (txtSurfaceDetailValue != null && idxSurfaceDetail >= 0 && idxSurfaceDetail < surfaceDetailLabels.Length)
+            {
+                txtSurfaceDetailValue.text = surfaceDetailLabels[idxSurfaceDetail];
             }
 
             idxPhysicsEngine = Mathf.Clamp(MM2GameSession.PhysicsEngine, 0, physicsEngineLabels.Length - 1);
@@ -8819,6 +8866,7 @@ namespace MM2.UI
                 string reflText = vehicleReflectionLabels[idxVehicleReflections];
                 string bloomText = hdrBloomLabels[idxHdrBloom];
                 string dynLightsText = dynamicLightsLabels[idxDynamicLights];
+                string surfaceText = surfaceDetailLabels[idxSurfaceDetail];
 
                 txtOptionsHubSummary.text =
                     $"VIDEO OPTIONS\n" +
@@ -8828,8 +8876,8 @@ namespace MM2.UI
                     $"• Shadows: {shadowText}   •   Upscaling: {fsrText}\n" +
                     $"• Anisotropic: {anisoText}   •   AA: {aaText}\n" +
                     $"• Reflections: {reflText}   •   HDR/Bloom: {bloomText}\n" +
-                    $"• Dynamic Lights: {dynLightsText}   •   Water: {(MM2GameSession.EnableEnhancedWater ? "Enhanced" : "Classic")}\n" +
-                    $"• SSAO: {(MM2GameSession.EnableSsao ? "On" : "Off")}   •   Live UI: {(MM2GameSession.EnableLiveMenuBackground ? "On" : "Off")}   •   FPS: {(MM2GameSession.ShowFpsCounter ? "On" : "Off")}\n\n" +
+                    $"• Dynamic Lights: {dynLightsText}   •   Surfaces: {surfaceText}\n" +
+                    $"• Water: {(MM2GameSession.EnableEnhancedWater ? "Enhanced" : "Classic")}   •   SSAO: {(MM2GameSession.EnableSsao ? "On" : "Off")}   •   Live UI: {(MM2GameSession.EnableLiveMenuBackground ? "On" : "Off")}   •   FPS: {(MM2GameSession.ShowFpsCounter ? "On" : "Off")}\n\n" +
                     $"CONTROLLER OPTIONS\n" +
                     $"• Device: {ctrlText}\n" +
                     $"• Sensitivity: {MM2GameSession.SteeringSensitivity}%   •   Dead Zone: {MM2GameSession.ControllerDeadZone}%\n\n" +
