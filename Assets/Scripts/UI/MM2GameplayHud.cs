@@ -4,7 +4,6 @@ using System.Globalization;
 using MM2.AI;
 using MM2.Archive;
 using MM2.Vehicle;
-using Unity.Profiling;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
@@ -120,33 +119,6 @@ namespace MM2.UI
         private const int MinimapLayer = 30;
         private float nextMinimapRenderTime;
 
-        // Debug Mode real-time ProfilerRecorder telemetry (only started when EnableDebugMode is on)
-        private bool perfRecordersActive;
-        private ProfilerRecorder recMainThread;
-        private ProfilerRecorder recDrawCalls;
-        private ProfilerRecorder recBatches;
-        private ProfilerRecorder recSetPass;
-        private ProfilerRecorder recTriangles;
-        private readonly FrameTiming[] frameTimingsBuffer = new FrameTiming[1];
-        private float perfLogTimer = 2.0f;
-
-        // Release-build Stopwatch timing via RenderPipelineManager callbacks (works without Development Build)
-        private bool rpCallbacksHooked;
-        private long rpContextStartTicks;
-        private long rpCameraStartTicks;
-        private double rpContextAccMs;
-        private double rpMainCamAccMs;
-        private double rpMinimapCamAccMs;
-        private double rpArrowCamAccMs;
-        private double rpOtherCamAccMs;
-        private int rpFrameCount;
-        private double lastUrpTotalMs;
-        private double lastMainCamMs;
-        private double lastMinimapCamMs;
-        private double lastArrowCamMs;
-        private string lastAuditedCityKey = string.Empty;
-        private float pendingAuditTimer = -1f;
-
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void AutoInitializeOnLoad()
         {
@@ -194,7 +166,6 @@ namespace MM2.UI
 
         private void OnDestroy()
         {
-            DisposePerfRecorders();
             if (minimapRenderTexture != null)
             {
                 minimapRenderTexture.Release();
@@ -478,8 +449,8 @@ namespace MM2.UI
                 new Vector2(1f, 1f),
                 new Vector2(1f, 1f),
                 new Vector2(-18f, -12f),
-                new Vector2(960f, 88f),
-                24,
+                new Vector2(240f, 44f),
+                28,
                 TextAnchor.UpperRight,
                 neonGreen,
                 "60 FPS"
@@ -1639,195 +1610,11 @@ namespace MM2.UI
             UpdateDebugOverlay(car);
         }
 
-        private void OnBeginContextRendering(ScriptableRenderContext ctx, List<Camera> cameras)
-        {
-            rpContextStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-        }
-
-        private void OnEndContextRendering(ScriptableRenderContext ctx, List<Camera> cameras)
-        {
-            long elapsed = System.Diagnostics.Stopwatch.GetTimestamp() - rpContextStartTicks;
-            rpContextAccMs += elapsed * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            rpFrameCount++;
-        }
-
-        private void OnBeginCameraRendering(ScriptableRenderContext ctx, Camera cam)
-        {
-            rpCameraStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-        }
-
-        private void OnEndCameraRendering(ScriptableRenderContext ctx, Camera cam)
-        {
-            double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - rpCameraStartTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            if (cam == minimapCamera) rpMinimapCamAccMs += ms;
-            else if (cam == hudArrowCamera) rpArrowCamAccMs += ms;
-            else if (cam != null && cam.targetTexture == null) rpMainCamAccMs += ms;
-            else rpOtherCamAccMs += ms;
-        }
-
-        private void LogSceneDrawCallAudit()
-        {
-            var groups = new Dictionary<string, (int rnd, int sub, int transp, int shadow)>(StringComparer.OrdinalIgnoreCase);
-            Renderer[] allRenderers = FindObjectsByType<Renderer>(FindObjectsSortMode.None);
-            int totalEnabledRnd = 0;
-            int totalSub = 0;
-            int totalTransp = 0;
-            int totalShadow = 0;
-
-            for (int i = 0; i < allRenderers.Length; i++)
-            {
-                Renderer r = allRenderers[i];
-                if (r == null || !r.enabled || !r.gameObject.activeInHierarchy) continue;
-
-                string grp = "Other";
-                Transform tf = r.transform;
-                while (tf != null)
-                {
-                    string n = tf.name;
-                    if (n.EndsWith("_RoomClusters", StringComparison.OrdinalIgnoreCase)) { grp = "RoomClusters"; break; }
-                    if (n.EndsWith("_Landmarks", StringComparison.OrdinalIgnoreCase)) { grp = "Landmarks"; break; }
-                    if (n.EndsWith("_Bangers", StringComparison.OrdinalIgnoreCase)) { grp = "Bangers"; break; }
-                    if (n.EndsWith("_Drawbridges", StringComparison.OrdinalIgnoreCase)) { grp = "Drawbridges"; break; }
-                    if (n == "MM2_ParkedCars") { grp = "ParkedCars"; break; }
-                    if (n.IndexOf("Traffic", StringComparison.OrdinalIgnoreCase) >= 0) { grp = "Traffic"; break; }
-                    if (n.IndexOf("Police", StringComparison.OrdinalIgnoreCase) >= 0) { grp = "Police"; break; }
-                    if (n.IndexOf("Pedestrian", StringComparison.OrdinalIgnoreCase) >= 0) { grp = "Pedestrians"; break; }
-                    if (n.IndexOf("SpecialTraffic", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("Train", StringComparison.OrdinalIgnoreCase) >= 0) { grp = "SpecialTraffic"; break; }
-                    if (n == "PlayerVehicle") { grp = "PlayerVehicle"; break; }
-                    if (n == "MM2_MinimapWorld") { grp = "Minimap"; break; }
-                    tf = tf.parent;
-                }
-
-                Material[] mats = r.sharedMaterials;
-                int subCount = (mats != null && mats.Length > 0) ? mats.Length : 1;
-                int transpCount = 0;
-                if (mats != null)
-                {
-                    for (int m = 0; m < mats.Length; m++)
-                    {
-                        if (mats[m] != null && mats[m].renderQueue >= (int)RenderQueue.Transparent)
-                        {
-                            transpCount++;
-                        }
-                    }
-                }
-                int sh = r.shadowCastingMode != ShadowCastingMode.Off ? 1 : 0;
-
-                totalEnabledRnd++;
-                totalSub += subCount;
-                totalTransp += transpCount;
-                totalShadow += sh;
-
-                groups.TryGetValue(grp, out var cur);
-                groups[grp] = (cur.rnd + 1, cur.sub + subCount, cur.transp + transpCount, cur.shadow + sh);
-            }
-
-            var sb = new System.Text.StringBuilder();
-            sb.Append($"[MM2SceneAudit] EnabledTotal: rnd={totalEnabledRnd} sub={totalSub} transp={totalTransp} shadow={totalShadow}");
-            foreach (var kv in groups)
-            {
-                sb.Append($" | {kv.Key}: rnd={kv.Value.rnd} sub={kv.Value.sub} transp={kv.Value.transp} sh={kv.Value.shadow}");
-            }
-            Debug.Log(sb.ToString());
-
-            Camera[] cams = FindObjectsByType<Camera>(FindObjectsSortMode.None);
-            var camSb = new System.Text.StringBuilder("[MM2SceneAudit] ActiveCameras:");
-            for (int i = 0; i < cams.Length; i++)
-            {
-                Camera c = cams[i];
-                if (c == null || !c.enabled || !c.gameObject.activeInHierarchy) continue;
-                camSb.Append($" [{c.name} {c.pixelWidth}x{c.pixelHeight} far={c.farClipPlane:F0} rt={(c.targetTexture != null ? c.targetTexture.name : "Screen")}]");
-            }
-            Debug.Log(camSb.ToString());
-
-            Rigidbody[] rbs = FindObjectsByType<Rigidbody>(FindObjectsSortMode.None);
-            int dynRb = 0, kinRb = 0;
-            for (int i = 0; i < rbs.Length; i++)
-            {
-                if (rbs[i] == null || !rbs[i].gameObject.activeInHierarchy) continue;
-                if (rbs[i].isKinematic) kinRb++;
-                else dynRb++;
-            }
-            ParticleSystem[] psList = FindObjectsByType<ParticleSystem>(FindObjectsSortMode.None);
-            AudioSource[] audList = FindObjectsByType<AudioSource>(FindObjectsSortMode.None);
-            int playingAud = 0;
-            for (int i = 0; i < audList.Length; i++)
-            {
-                if (audList[i] != null && audList[i].isPlaying) playingAud++;
-            }
-            Debug.Log($"[MM2SceneAudit] Rigidbodies: dyn={dynRb} kin={kinRb} | ParticleSystems={psList.Length} | PlayingAudioSources={playingAud}/{audList.Length}");
-        }
-
-        private void EnsurePerfRecorders(bool active)
-        {
-            if (active == perfRecordersActive) return;
-            if (active)
-            {
-                recMainThread = ProfilerRecorder.StartNew(ProfilerCategory.Internal, "Main Thread", 16);
-                recDrawCalls = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Draw Calls Count", 8);
-                recBatches = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Batches Count", 8);
-                recSetPass = ProfilerRecorder.StartNew(ProfilerCategory.Render, "SetPass Calls Count", 8);
-                recTriangles = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Triangles Count", 8);
-                if (!rpCallbacksHooked)
-                {
-                    RenderPipelineManager.beginContextRendering += OnBeginContextRendering;
-                    RenderPipelineManager.endContextRendering += OnEndContextRendering;
-                    RenderPipelineManager.beginCameraRendering += OnBeginCameraRendering;
-                    RenderPipelineManager.endCameraRendering += OnEndCameraRendering;
-                    rpCallbacksHooked = true;
-                }
-                perfRecordersActive = true;
-            }
-            else
-            {
-                DisposePerfRecorders();
-            }
-        }
-
-        private void DisposePerfRecorders()
-        {
-            if (rpCallbacksHooked)
-            {
-                RenderPipelineManager.beginContextRendering -= OnBeginContextRendering;
-                RenderPipelineManager.endContextRendering -= OnEndContextRendering;
-                RenderPipelineManager.beginCameraRendering -= OnBeginCameraRendering;
-                RenderPipelineManager.endCameraRendering -= OnEndCameraRendering;
-                rpCallbacksHooked = false;
-            }
-            if (!perfRecordersActive) return;
-            if (recMainThread.Valid) recMainThread.Dispose();
-            if (recDrawCalls.Valid) recDrawCalls.Dispose();
-            if (recBatches.Valid) recBatches.Dispose();
-            if (recSetPass.Valid) recSetPass.Dispose();
-            if (recTriangles.Valid) recTriangles.Dispose();
-            perfRecordersActive = false;
-        }
-
-        private static double GetRecorderAvgMs(ProfilerRecorder rec)
-        {
-            if (!rec.Valid || rec.Count == 0) return 0.0;
-            double sum = 0.0;
-            int count = rec.Count;
-            for (int i = 0; i < count; i++)
-            {
-                sum += rec.GetSample(i).Value;
-            }
-            return (sum / count) * 1e-6;
-        }
-
-        private static long GetRecorderLast(ProfilerRecorder rec)
-        {
-            return rec.Valid ? rec.LastValue : 0L;
-        }
-
         private void UpdateFpsCounter()
         {
             if (txtFpsCounter == null) return;
             MM2GameSession.EnsureSettingsLoaded();
-            bool debugOn = MM2GameSession.EnableDebugMode;
-            bool showFps = MM2GameSession.ShowFpsCounter || debugOn;
-            EnsurePerfRecorders(debugOn);
-
+            bool showFps = MM2GameSession.ShowFpsCounter;
             if (txtFpsCounter.gameObject.activeSelf != showFps)
             {
                 txtFpsCounter.gameObject.SetActive(showFps);
@@ -1835,25 +1622,6 @@ namespace MM2.UI
             if (!showFps) return;
 
             float dt = Time.unscaledDeltaTime;
-            if (debugOn)
-            {
-                FrameTimingManager.CaptureFrameTimings();
-                string cityKey = $"{MM2EnvironmentManager.CurrentMapName}_{(MM2MenuController.IsMenuOpen ? "Menu" : "Drive")}";
-                if (cityKey != lastAuditedCityKey)
-                {
-                    lastAuditedCityKey = cityKey;
-                    pendingAuditTimer = 2.5f;
-                }
-                if (pendingAuditTimer > 0f)
-                {
-                    pendingAuditTimer -= dt;
-                    if (pendingAuditTimer <= 0f)
-                    {
-                        LogSceneDrawCallAudit();
-                    }
-                }
-            }
-
             if (dt > 0.0001f && dt < 1.0f)
             {
                 smoothedUnscaledDt += (dt - smoothedUnscaledDt) * 0.1f;
@@ -1863,59 +1631,7 @@ namespace MM2.UI
             {
                 fpsDisplayUpdateTimer = 0.25f;
                 int fps = Mathf.Clamp(Mathf.RoundToInt(1.0f / Mathf.Max(0.0005f, smoothedUnscaledDt)), 1, 9999);
-                MM2RoomVisibilityManager visMgr = MM2RoomVisibilityManager.ActiveInstance;
-                if (debugOn)
-                {
-                    if (rpFrameCount > 0)
-                    {
-                        lastUrpTotalMs = rpContextAccMs / rpFrameCount;
-                        lastMainCamMs = rpMainCamAccMs / rpFrameCount;
-                        lastMinimapCamMs = rpMinimapCamAccMs / rpFrameCount;
-                        lastArrowCamMs = rpArrowCamAccMs / rpFrameCount;
-                        rpContextAccMs = 0.0;
-                        rpMainCamAccMs = 0.0;
-                        rpMinimapCamAccMs = 0.0;
-                        rpArrowCamAccMs = 0.0;
-                        rpOtherCamAccMs = 0.0;
-                        rpFrameCount = 0;
-                    }
-
-                    double frameMs = smoothedUnscaledDt * 1000.0;
-                    double mainMs = GetRecorderAvgMs(recMainThread);
-                    long dc = GetRecorderLast(recDrawCalls);
-                    long bat = GetRecorderLast(recBatches);
-                    long sp = GetRecorderLast(recSetPass);
-                    long trisK = GetRecorderLast(recTriangles) / 1000L;
-
-                    double gpuMs = 0.0;
-                    double rtMs = 0.0;
-                    double waitMs = 0.0;
-                    if (FrameTimingManager.GetLatestTimings(1, frameTimingsBuffer) > 0)
-                    {
-                        gpuMs = frameTimingsBuffer[0].gpuFrameTime;
-                        rtMs = frameTimingsBuffer[0].cpuRenderThreadFrameTime;
-                        waitMs = frameTimingsBuffer[0].cpuMainThreadPresentWaitTime;
-                    }
-                    double activeCpuMs = Math.Max(0.0, mainMs - waitMs);
-
-                    string pvsPart = (visMgr != null && visMgr.TotalRoomCount > 0)
-                        ? $" | PVS {visMgr.VisibleRoomCount}/{visMgr.TotalRoomCount}"
-                        : "";
-                    string line1 = $"{fps} FPS ({frameMs:F1}ms) | CPU {activeCpuMs:F1}ms RT {rtMs:F1}ms GPU {gpuMs:F1}ms Wait {waitMs:F1}ms{pvsPart}";
-                    string line2 = $"URP {lastUrpTotalMs:F1} (Main {lastMainCamMs:F1} Map {lastMinimapCamMs:F1} Arr {lastArrowCamMs:F1}) | DC {dc} Bat {bat} SP {sp} Tri {trisK}k";
-                    txtFpsCounter.text = line1 + "\n" + line2;
-
-                    perfLogTimer -= 0.25f;
-                    if (perfLogTimer <= 0f)
-                    {
-                        perfLogTimer = 2.5f;
-                        Debug.Log($"[MM2Perf] {line1} || {line2}");
-                    }
-                }
-                else
-                {
-                    txtFpsCounter.text = $"{fps} FPS";
-                }
+                txtFpsCounter.text = $"{fps} FPS";
             }
         }
 
