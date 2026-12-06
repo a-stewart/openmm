@@ -2792,6 +2792,7 @@ namespace MM2.UI
         private Text txtTransmissionValue;
         private Text txtVehicleDesc;
         private Text txtVehicleLockedBanner;
+        private Button btnGoDrive;
         private RectTransform scoreBarHorsepower;
         private RectTransform scoreBarTopSpeed;
         private RectTransform scoreBarDurability;
@@ -3608,11 +3609,11 @@ namespace MM2.UI
                 }
                 else if (!inActivePanel && !inTopBar && activePanel != null)
                 {
-                    List<Button> panelBtns = CollectInteractiveButtons(activePanel);
-                    if (panelBtns.Count > 0)
+                    Button defaultBtn = GetDefaultControllerFocusButton(currentScreen, activePanel);
+                    if (defaultBtn != null)
                     {
-                        es.SetSelectedGameObject(panelBtns[0].gameObject);
-                        cur = panelBtns[0].gameObject;
+                        es.SetSelectedGameObject(defaultBtn.gameObject);
+                        cur = defaultBtn.gameObject;
                     }
                 }
                 else if (wheelSubmit && cur != null)
@@ -3624,6 +3625,21 @@ namespace MM2.UI
 
             lastControllerSelectedObj = cur;
 #endif
+        }
+
+        private Button GetDefaultControllerFocusButton(MenuScreen screen, GameObject activePanel)
+        {
+            if (screen == MenuScreen.SelectVehicle &&
+                btnGoDrive != null &&
+                btnGoDrive.gameObject.activeInHierarchy &&
+                btnGoDrive.interactable)
+            {
+                return btnGoDrive;
+            }
+
+            if (activePanel == null) return null;
+            List<Button> panelBtns = CollectInteractiveButtons(activePanel);
+            return panelBtns.Count > 0 ? panelBtns[0] : null;
         }
 
         private void SetControllerFocusVisible(bool visible)
@@ -3736,6 +3752,8 @@ namespace MM2.UI
         private void OnEnable()
         {
             activeMenuInstance = this;
+            Cursor.visible = true;
+            Cursor.lockState = CursorLockMode.None;
         }
 
         private void OnDisable()
@@ -5056,7 +5074,7 @@ namespace MM2.UI
             {
                 ShowScreen(MenuScreen.Races);
             });
-            CreateRightArrowButton("Btn_GoDrive", parent, "GO DRIVE", 1345f, 950f, 545f, 118f, 30, OnGoDriveClicked);
+            btnGoDrive = CreateRightArrowButton("Btn_GoDrive", parent, "GO DRIVE", 1345f, 950f, 545f, 118f, 30, OnGoDriveClicked);
             RefreshVehicleLockUI();
         }
 
@@ -10774,18 +10792,22 @@ namespace MM2.UI
             }
 
             // When in controller/wheel mode and no modal popped up on screen entry (e.g. reward unlock),
-            // move focus cleanly to the first active button of the newly shown screen.
+            // move focus cleanly to the screen's default active button (e.g. "GO DRIVE" on Select Vehicle).
             if (MM2Input.IsGamepadOrWheelMode && activeModalOverlay == null && activeDropdownOverlay == null)
             {
                 EventSystem es = EventSystem.current;
                 GameObject activePanel = GetActiveMenuPanel();
                 if (es != null && activePanel != null)
                 {
-                    List<Button> panelBtns = CollectInteractiveButtons(activePanel);
-                    if (panelBtns.Count > 0)
+                    Button defaultBtn = GetDefaultControllerFocusButton(screen, activePanel);
+                    if (defaultBtn != null)
                     {
-                        es.SetSelectedGameObject(panelBtns[0].gameObject);
-                        lastControllerSelectedObj = panelBtns[0].gameObject;
+                        es.SetSelectedGameObject(defaultBtn.gameObject);
+                        lastControllerSelectedObj = defaultBtn.gameObject;
+                        if (screen == MenuScreen.SelectVehicle)
+                        {
+                            SetControllerFocusVisible(true);
+                        }
                     }
                 }
             }
@@ -11415,6 +11437,7 @@ namespace MM2.UI
             );
 
             MM2GameSession.LaunchedFromGoDrive = true;
+            Cursor.visible = false;
 
             // If we are already in a scene that has the playable car (e.g. GoDrive or a recovered scene backup), re-enable it directly
             if (disabledSceneGameplayObjects.Count > 0)
@@ -11433,6 +11456,10 @@ namespace MM2.UI
                         Camera chaseCam = chase.GetComponent<Camera>();
                         if (chaseCam != null) chaseCam.enabled = true;
                     }
+                }
+                if (activeMenuInstance == this)
+                {
+                    activeMenuInstance = null;
                 }
                 EnsureEscapeReturnListener();
                 Destroy(gameObject);
@@ -12502,14 +12529,47 @@ namespace MM2.UI
     }
 
     /// <summary>
-    /// Allows pressing ESC (or Start/Menu on controller) while driving on the map to return to the Midtown Madness 2 Menus.
+    /// Allows pressing ESC (or Start/Menu on controller) while driving on the map to return to the Midtown Madness 2 Menus,
+    /// and hides the mouse cursor while actively driving.
     /// </summary>
     public class MM2InGameMenuReturn : MonoBehaviour
     {
+        private void OnEnable()
+        {
+            UpdateCursorVisibility();
+        }
+
+        private void OnApplicationFocus(bool hasFocus)
+        {
+            Cursor.visible = !hasFocus || MM2MenuController.IsMenuOpen;
+        }
+
+        private void OnDisable()
+        {
+            Cursor.visible = true;
+        }
+
+        private void OnDestroy()
+        {
+            Cursor.visible = true;
+        }
+
+        private static void UpdateCursorVisibility()
+        {
+            bool shouldShowCursor = MM2MenuController.IsMenuOpen || !Application.isFocused;
+            if (Cursor.visible != shouldShowCursor)
+            {
+                Cursor.visible = shouldShowCursor;
+            }
+        }
+
         private void Update()
         {
+            UpdateCursorVisibility();
+
             if (MM2Input.WasPauseMenuPressedThisFrame() && !MM2MenuController.IsMenuOpen)
             {
+                Cursor.visible = true;
                 GameObject menuGo = new GameObject("MM2_MenuSystem");
                 var ctrl = menuGo.AddComponent<MM2MenuController>();
                 ctrl.ShowScreen(MM2GameSession.IsCrashCourseSession
