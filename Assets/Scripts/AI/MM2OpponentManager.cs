@@ -41,8 +41,10 @@ namespace MM2.AI
         // Route & racing state
         public List<OpponentRouteNode> RouteNodes = new List<OpponentRouteNode>();
         public float TotalRouteLength;
+        public float LoopReturnDistance; // Route distance of Checkpoint 0 where a circuit loop reconnects
         public float[] CheckpointRouteDistances; // Route distance of each checkpoint (0..N-1)
         public bool IsCircuitLoop;
+        public bool WaitingForLapWrap; // True after crossing final lap gate until DistanceAlongLap wraps to Checkpoint 0
 
         public Vector3 StartPosition;
         public Quaternion StartRotation;
@@ -219,6 +221,7 @@ namespace MM2.AI
                 opp.IsBraking = true;
                 opp.CurrentLap = 1;
                 opp.CurrentCheckpointIndex = 0;
+                opp.WaitingForLapWrap = false;
                 opp.HasFinished = false;
                 opp.FinishTime = 0f;
 
@@ -748,18 +751,24 @@ namespace MM2.AI
                 opp.RouteNodes[i] = node;
             }
 
-            // Map each race checkpoint to its monotonic distance along the route
+            // Map each race checkpoint to its monotonic distance along the route.
+            // On Circuit races, anchors append Checkpoint 0 again at the end of the route (nodeDist == TotalRouteLength)
+            // to close the loop; exclude that loop-back tail when mapping Checkpoint 0 so the unsmoothed final
+            // endpoint never steals the match and clamps all checkpoints to TotalRouteLength.
             float searchStartDist = 0f;
+            float cp0MaxDist = isCircuitRace ? (opp.TotalRouteLength * 0.60f) : float.MaxValue;
             for (int cpIdx = 0; cpIdx < raceCheckpointPositions.Count; cpIdx++)
             {
                 Vector3 cpPos = raceCheckpointPositions[cpIdx];
                 float bestDistSq = float.MaxValue;
                 float bestRouteDist = searchStartDist;
+                float maxAllowedDist = (cpIdx == 0) ? cp0MaxDist : float.MaxValue;
 
                 for (int i = 0; i < n; i++)
                 {
                     float nodeDist = opp.RouteNodes[i].CumulativeDistance;
                     if (nodeDist + 15f < searchStartDist) continue;
+                    if (nodeDist > maxAllowedDist) break;
 
                     float dSq = (opp.RouteNodes[i].Position - cpPos).sqrMagnitude;
                     if (dSq < bestDistSq)
@@ -767,11 +776,21 @@ namespace MM2.AI
                         bestDistSq = dSq;
                         bestRouteDist = nodeDist;
                     }
+                    else if (bestDistSq <= 22f * 22f && dSq > 55f * 55f)
+                    {
+                        // Stop at the first close pass so self-crossing/figure-8 circuits do not jump ahead
+                        break;
+                    }
                 }
 
                 opp.CheckpointRouteDistances[cpIdx] = bestRouteDist;
                 searchStartDist = bestRouteDist;
             }
+
+            opp.LoopReturnDistance = (isCircuitRace && opp.CheckpointRouteDistances.Length > 0)
+                ? Mathf.Clamp(opp.CheckpointRouteDistances[0], 0f, Mathf.Max(0f, opp.TotalRouteLength - 1f))
+                : 0f;
+            opp.WaitingForLapWrap = false;
         }
 
         /// <summary>
@@ -999,14 +1018,19 @@ namespace MM2.AI
             // 5. Advance along route
             opp.DistanceAlongLap += opp.CurrentSpeed * dt;
 
-            // Update checkpoint & lap progression
+            // Update checkpoint & lap progression before checking lap wrap so a final checkpoint
+            // very close to TotalRouteLength is never skipped on the wrapping tick.
             UpdateCheckpointProgress(opp);
 
             if (opp.DistanceAlongLap >= opp.TotalRouteLength)
             {
                 if (opp.IsCircuitLoop && !opp.HasFinished)
                 {
-                    opp.DistanceAlongLap -= opp.TotalRouteLength;
+                    float loopSpan = Mathf.Max(1f, opp.TotalRouteLength - opp.LoopReturnDistance);
+                    opp.DistanceAlongLap = opp.LoopReturnDistance + ((opp.DistanceAlongLap - opp.TotalRouteLength) % loopSpan);
+                    opp.WaitingForLapWrap = false;
+                    // Re-evaluate checkpoint 0 immediately now that the opponent has crossed into the new lap at CP 0
+                    UpdateCheckpointProgress(opp);
                 }
                 else
                 {
@@ -1067,6 +1091,13 @@ namespace MM2.AI
         {
             if (opp.HasFinished || raceCheckpointPositions.Count == 0) return;
 
+            // After crossing the final lap gate (CP N-1) on Lap 1..totalLaps-1, DistanceAlongLap
+            // is still near the end of the route (between CP N-1 and TotalRouteLength). Wait until
+            // DistanceAlongLap actually wraps to LoopReturnDistance (CP 0) before checking new-lap
+            // checkpoints; otherwise DistanceAlongLap >= cpRouteDist would cascade through every
+            // checkpoint of the next lap in a few physics ticks.
+            if (opp.WaitingForLapWrap) return;
+
             int cpCount = raceCheckpointPositions.Count;
             int targetCp = Mathf.Clamp(opp.CurrentCheckpointIndex, 0, cpCount - 1);
 
@@ -1088,6 +1119,7 @@ namespace MM2.AI
                     {
                         opp.CurrentLap++;
                         opp.CurrentCheckpointIndex = 0;
+                        opp.WaitingForLapWrap = true;
                     }
                     else
                     {
