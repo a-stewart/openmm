@@ -226,6 +226,7 @@ namespace MM2.UI
         public int FsrMode = 0; // 0 = Off (Native 100%), 1 = Ultra Quality (77%), 2 = Quality (67%), 3 = Balanced (59%), 4 = Performance (50%)
         public int AnisotropicMode = 1; // 0 = Off, 1 = 4x (Default), 2 = 8x, 3 = 16x
         public int AntiAliasingMode = 0; // 0 = Off, 1 = FXAA, 2 = SMAA, 3 = TAA
+        public int HdrBloomMode = 0; // 0 = Off, 1 = Low, 2 = Medium, 3 = High
         public int RoomVisibilityMode = 1; // 0 = Visible CPVS Rooms (MM2 Default), 1 = 2 Hops (Extended), 2 = 3 Hops, 3 = Full Map
         public int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
         public int TrafficSpawnDistance = 48; // Min spawn distance in meters (48 = 1.0x default; scales max/despawn & density proportionally)
@@ -284,6 +285,7 @@ namespace MM2.UI
         public static int FsrMode = 0; // 0 = Off (Native 100%), 1 = Ultra Quality (77%), 2 = Quality (67%), 3 = Balanced (59%), 4 = Performance (50%)
         public static int AnisotropicMode = 1; // 0 = Off, 1 = 4x (Default), 2 = 8x, 3 = 16x
         public static int AntiAliasingMode = 0; // 0 = Off, 1 = FXAA, 2 = SMAA, 3 = TAA
+        public static int HdrBloomMode = 0; // 0 = Off, 1 = Low, 2 = Medium, 3 = High
         public static int RoomVisibilityMode = 1; // 0 = Visible CPVS Rooms (MM2 Default), 1 = 2 Hops (Extended), 2 = 3 Hops, 3 = Full Map
         public static int PhysicsEngine = 0; // 0 = Arcade, 1 = Authentic MM2 (AGE)
         public const int DefaultTrafficSpawnDistance = 48;
@@ -399,6 +401,7 @@ namespace MM2.UI
                         FsrMode = Mathf.Clamp(data.FsrMode, 0, 4);
                         AnisotropicMode = Mathf.Clamp(data.AnisotropicMode, 0, 3);
                         AntiAliasingMode = Mathf.Clamp(data.AntiAliasingMode, 0, 3);
+                        HdrBloomMode = Mathf.Clamp(data.HdrBloomMode, 0, 3);
                         RoomVisibilityMode = Mathf.Clamp(data.RoomVisibilityMode, 0, 3);
                         PhysicsEngine = Mathf.Clamp(data.PhysicsEngine, 0, 1);
                         TrafficSpawnDistance = data.TrafficSpawnDistance > 0
@@ -475,6 +478,7 @@ namespace MM2.UI
                     FsrMode = Mathf.Clamp(FsrMode, 0, 4),
                     AnisotropicMode = Mathf.Clamp(AnisotropicMode, 0, 3),
                     AntiAliasingMode = Mathf.Clamp(AntiAliasingMode, 0, 3),
+                    HdrBloomMode = Mathf.Clamp(HdrBloomMode, 0, 3),
                     RoomVisibilityMode = Mathf.Clamp(RoomVisibilityMode, 0, 3),
                     PhysicsEngine = Mathf.Clamp(PhysicsEngine, 0, 1),
                     TrafficSpawnDistance = Mathf.Clamp(TrafficSpawnDistance, MinTrafficSpawnDistance, MaxTrafficSpawnDistance),
@@ -2560,6 +2564,7 @@ namespace MM2.UI
         private Text txtAnisotropicValue;
         private Text txtAntiAliasingValue;
         private Text txtVehicleReflectionsValue;
+        private Text txtHdrBloomValue;
         private GameObject videoTabDisplayRoot;
         private GameObject videoTabGraphicsRoot;
         private Image imgVideoTabDisplayBg;
@@ -2615,6 +2620,8 @@ namespace MM2.UI
         private int idxAntiAliasing = 0;
         private static readonly string[] vehicleReflectionLabels = { "Off", "Static Sky", "Real-Time (Probe)" };
         private int idxVehicleReflections = 0;
+        private static readonly string[] hdrBloomLabels = { "Off", "Low", "Medium", "High (HQ Filter)" };
+        private int idxHdrBloom = 0;
         private static readonly string[] physicsEngineLabels = { "Open Madness Arcade", "Authentic MM2 (AGE)" };
         private int idxPhysicsEngine = 0;
         private static readonly int[] trafficSpawnDistancePresets = { 32, 40, 48, 64, 80, 96, 120, 144, 168, 192 };
@@ -6799,6 +6806,7 @@ namespace MM2.UI
                     "• Anisotropic Filtering: Keeps road markings, cobblestones, and building walls sharp at steep grazing angles ahead of your vehicle (Off for zero filtering cost, up to 16x).\n\n" +
                     "• Anti-Aliasing: Smooths jagged edges and shimmering on thin poles, bridge cables, and distant windows (Off, FXAA, SMAA, or TAA).\n\n" +
                     "• Vehicle Reflections: Off (zero cost), Static Sky (clearcoat shine with sky-horizon cubemap), or Real-Time (time-sliced live reflection probe on your car reflecting real buildings, sky, and lights).\n\n" +
+                    "• HDR & Bloom: Enables HDR rendering with ACES Filmic tonemapping and selective bloom on headlights, brake lights, sirens, neon billboards, and night windows (Off keeps LDR rendering for lowest bandwidth).\n\n" +
                     "• Ambient Occlusion (SSAO): Adds soft contact shading in corners and crevices (off by default for maximum 4K frame rate).\n\n" +
                     "• Live 3D UI Background: Renders a live 3D city flyover behind the menu screens.\n\n" +
                     "• Show FPS Counter: Displays a real-time frame rate counter in the top-right corner during gameplay.";
@@ -7042,6 +7050,24 @@ namespace MM2.UI
                 getCurrentIndex: () => idxVehicleReflections,
                 onSelectIndex: SetVehicleReflectionsIndex,
                 getOptionsDynamic: () => vehicleReflectionLabels
+            );
+
+            idxHdrBloom = Mathf.Clamp(MM2GameSession.HdrBloomMode, 0, hdrBloomLabels.Length - 1);
+            CreateShadowLabel("Lbl_HdrBloom", videoTabGraphicsRoot.transform, "HDR / BLOOM", 860f, 466f, 330f, 60f, 34, TextAnchor.MiddleRight, Color.white);
+            txtHdrBloomValue = CreateSelectorBoxWithSteppers(
+                videoTabGraphicsRoot.transform,
+                "Selector_HdrBloom",
+                1215f,
+                466f,
+                580f,
+                60f,
+                hdrBloomLabels[idxHdrBloom],
+                onUp: () => CycleHdrBloomMode(-1),
+                onDown: () => CycleHdrBloomMode(1),
+                options: hdrBloomLabels,
+                getCurrentIndex: () => idxHdrBloom,
+                onSelectIndex: SetHdrBloomModeIndex,
+                getOptionsDynamic: () => hdrBloomLabels
             );
 
             SelectVideoOptionsTab(0);
@@ -8521,6 +8547,21 @@ namespace MM2.UI
             SetVideoOptionsStatus($"Anti-aliasing set to {antiAliasingLabels[idxAntiAliasing]} (saved to settings.json).");
         }
 
+        private void CycleHdrBloomMode(int dir)
+        {
+            SetHdrBloomModeIndex((idxHdrBloom + dir + hdrBloomLabels.Length) % hdrBloomLabels.Length);
+        }
+
+        private void SetHdrBloomModeIndex(int idx)
+        {
+            idxHdrBloom = Mathf.Clamp(idx, 0, hdrBloomLabels.Length - 1);
+            MM2GameSession.HdrBloomMode = idxHdrBloom;
+            MM2GameSession.SaveSettings();
+            MM2EnvironmentManager.ApplyUrpPerformanceSettings();
+            RefreshOptionsUI();
+            SetVideoOptionsStatus($"HDR & Bloom set to {hdrBloomLabels[idxHdrBloom]} (saved to settings.json).");
+        }
+
         private void RefreshOptionsUI()
         {
             if (txtDisplayValue != null && idxDisplay >= 0 && idxDisplay < displayLabels.Length)
@@ -8572,6 +8613,12 @@ namespace MM2.UI
             if (txtVehicleReflectionsValue != null && idxVehicleReflections >= 0 && idxVehicleReflections < vehicleReflectionLabels.Length)
             {
                 txtVehicleReflectionsValue.text = vehicleReflectionLabels[idxVehicleReflections];
+            }
+
+            idxHdrBloom = Mathf.Clamp(MM2GameSession.HdrBloomMode, 0, hdrBloomLabels.Length - 1);
+            if (txtHdrBloomValue != null && idxHdrBloom >= 0 && idxHdrBloom < hdrBloomLabels.Length)
+            {
+                txtHdrBloomValue.text = hdrBloomLabels[idxHdrBloom];
             }
 
             idxPhysicsEngine = Mathf.Clamp(MM2GameSession.PhysicsEngine, 0, physicsEngineLabels.Length - 1);
@@ -8664,6 +8711,7 @@ namespace MM2.UI
                 string anisoText = anisotropicLabels[idxAnisotropic];
                 string aaText = antiAliasingLabels[idxAntiAliasing];
                 string reflText = vehicleReflectionLabels[idxVehicleReflections];
+                string bloomText = hdrBloomLabels[idxHdrBloom];
 
                 txtOptionsHubSummary.text =
                     $"VIDEO OPTIONS\n" +
@@ -8672,7 +8720,8 @@ namespace MM2.UI
                     $"• Culling Depth: {visText}\n" +
                     $"• Shadows: {shadowText}   •   Upscaling: {fsrText}\n" +
                     $"• Anisotropic: {anisoText}   •   AA: {aaText}\n" +
-                    $"• Reflections: {reflText}   •   SSAO: {(MM2GameSession.EnableSsao ? "On" : "Off")}   •   Live UI: {(MM2GameSession.EnableLiveMenuBackground ? "On" : "Off")}   •   FPS: {(MM2GameSession.ShowFpsCounter ? "On" : "Off")}\n\n" +
+                    $"• Reflections: {reflText}   •   HDR/Bloom: {bloomText}\n" +
+                    $"• SSAO: {(MM2GameSession.EnableSsao ? "On" : "Off")}   •   Live UI: {(MM2GameSession.EnableLiveMenuBackground ? "On" : "Off")}   •   FPS: {(MM2GameSession.ShowFpsCounter ? "On" : "Off")}\n\n" +
                     $"CONTROLLER OPTIONS\n" +
                     $"• Device: {ctrlText}\n" +
                     $"• Sensitivity: {MM2GameSession.SteeringSensitivity}%   •   Dead Zone: {MM2GameSession.ControllerDeadZone}%\n\n" +

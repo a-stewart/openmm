@@ -404,6 +404,8 @@ namespace MM2.Archive
             bool enableFsr = fsrMode > 0;
             int anisoMode = Mathf.Clamp(MM2GameSession.AnisotropicMode, 0, 3);
             int aaMode = Mathf.Clamp(MM2GameSession.AntiAliasingMode, 0, 3);
+            int hdrBloomMode = Mathf.Clamp(MM2GameSession.HdrBloomMode, 0, 3);
+            bool enableHdr = hdrBloomMode > 0;
 
             // Global Anisotropic Filtering (Off = 0 cost, 4x, 8x, or 16x for crisp grazing-angle roads & facades)
             switch (anisoMode)
@@ -427,18 +429,20 @@ namespace MM2.Archive
                     break;
             }
 
-            ApplyUrpSettingsToAsset(QualitySettings.renderPipeline as UniversalRenderPipelineAsset, enableSsao, shadowQuality, fsrMode);
+            ApplyUrpSettingsToAsset(QualitySettings.renderPipeline as UniversalRenderPipelineAsset, enableSsao, shadowQuality, fsrMode, enableHdr);
             if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset gUrp &&
                 gUrp != QualitySettings.renderPipeline)
             {
-                ApplyUrpSettingsToAsset(gUrp, enableSsao, shadowQuality, fsrMode);
+                ApplyUrpSettingsToAsset(gUrp, enableSsao, shadowQuality, fsrMode, enableHdr);
             }
 
-            // URP runs FSR 1.0 and FXAA/SMAA/TAA inside FinalPost / PostProcessPass, which requires
-            // UniversalAdditionalCameraData.renderPostProcessing = true on the 3D display camera.
+            SyncPostProcessingVolume(hdrBloomMode);
+
+            // URP runs FSR 1.0, FXAA/SMAA/TAA, and HDR ACES/Bloom inside PostProcessPass / FinalPost,
+            // which requires UniversalAdditionalCameraData.renderPostProcessing = true on the 3D display camera.
             // Keep renderPostProcessing disabled when all post/upscaling/AA options are Off for zero pass overhead,
             // and never enable it on offscreen RenderTexture or UI-only cameras.
-            bool needsPostProcessing = enableFsr || aaMode > 0;
+            bool needsPostProcessing = enableFsr || aaMode > 0 || enableHdr;
             AntialiasingMode desiredAa = AntialiasingMode.None;
             switch (aaMode)
             {
@@ -481,17 +485,97 @@ namespace MM2.Archive
                     }
                 }
             }
+            if (Instance != null)
+            {
+                if (Instance.playerCarReflectionProbe != null)
+                {
+                    Instance.playerCarReflectionProbe.hdr = enableHdr;
+                }
+            }
         }
 
-        private static void ApplyUrpSettingsToAsset(UniversalRenderPipelineAsset urp, bool enableSsao, int shadowQuality, int fsrMode)
+        private static Volume globalPostVolume;
+        private static VolumeProfile globalPostProfile;
+        private static Tonemapping globalTonemapping;
+        private static Bloom globalBloom;
+
+        private static void SyncPostProcessingVolume(int hdrBloomMode)
+        {
+            bool enableHdr = hdrBloomMode > 0;
+            if (!enableHdr)
+            {
+                if (globalPostVolume != null)
+                {
+                    globalPostVolume.enabled = false;
+                }
+                return;
+            }
+
+            if (globalPostVolume == null)
+            {
+                GameObject volGo = new GameObject("MM2_GlobalPostVolume");
+                UnityEngine.Object.DontDestroyOnLoad(volGo);
+                globalPostVolume = volGo.AddComponent<Volume>();
+                globalPostVolume.isGlobal = true;
+                globalPostVolume.priority = 10f;
+                globalPostProfile = ScriptableObject.CreateInstance<VolumeProfile>();
+                globalPostProfile.name = "MM2_RuntimePostProfile";
+                globalPostVolume.profile = globalPostProfile;
+
+                globalTonemapping = globalPostProfile.Add<Tonemapping>(true);
+                globalTonemapping.mode.overrideState = true;
+                globalTonemapping.mode.value = TonemappingMode.ACES;
+
+                globalBloom = globalPostProfile.Add<Bloom>(true);
+                globalBloom.threshold.overrideState = true;
+                globalBloom.intensity.overrideState = true;
+                globalBloom.scatter.overrideState = true;
+                globalBloom.clamp.overrideState = true;
+                globalBloom.highQualityFiltering.overrideState = true;
+            }
+
+            globalPostVolume.enabled = true;
+            if (globalTonemapping != null)
+            {
+                globalTonemapping.active = true;
+                globalTonemapping.mode.value = TonemappingMode.ACES;
+            }
+            if (globalBloom != null)
+            {
+                globalBloom.active = true;
+                globalBloom.threshold.value = 1.05f;
+                globalBloom.clamp.value = 6.5f;
+                switch (hdrBloomMode)
+                {
+                    case 1: // Low
+                        globalBloom.intensity.value = 0.28f;
+                        globalBloom.scatter.value = 0.62f;
+                        globalBloom.highQualityFiltering.value = false;
+                        break;
+                    case 2: // Medium
+                        globalBloom.intensity.value = 0.50f;
+                        globalBloom.scatter.value = 0.68f;
+                        globalBloom.highQualityFiltering.value = false;
+                        break;
+                    case 3: // High
+                    default:
+                        globalBloom.intensity.value = 0.80f;
+                        globalBloom.scatter.value = 0.74f;
+                        globalBloom.highQualityFiltering.value = true;
+                        break;
+                }
+            }
+        }
+
+        private static void ApplyUrpSettingsToAsset(UniversalRenderPipelineAsset urp, bool enableSsao, int shadowQuality, int fsrMode, bool enableHdr)
         {
             if (urp == null) return;
 
-            // Disabled for 4K fillrate/bandwidth savings — no shaders currently read these textures
-            // or rely on HDR bloom. Re-enable if adding depth-fade water/particles, refraction, or HDR bloom.
+            // Keep depth & opaque copies disabled for 4K fillrate/bandwidth savings;
+            // HDR is opt-in via HdrBloomMode (0 = Off -> RGBA8 LDR for half color-buffer bandwidth).
             urp.supportsCameraDepthTexture = false;
             urp.supportsCameraOpaqueTexture = false;
-            urp.supportsHDR = false;
+            urp.supportsHDR = enableHdr;
 
             // AMD FidelityFX Super Resolution 1.0 (EASU spatial upsampling + RCAS sharpening)
             if (fsrMode > 0)
@@ -1261,7 +1345,7 @@ namespace MM2.Archive
                 playerCarReflectionProbe.resolution = 128;
                 playerCarReflectionProbe.nearClipPlane = 2.6f;
                 playerCarReflectionProbe.farClipPlane = 800f;
-                playerCarReflectionProbe.hdr = false;
+                playerCarReflectionProbe.hdr = MM2GameSession.HdrBloomMode > 0;
                 playerCarReflectionProbe.boxProjection = false;
                 playerCarReflectionProbe.size = new Vector3(16f, 10f, 16f);
                 playerCarReflectionProbe.importance = 10;
@@ -1770,10 +1854,12 @@ namespace MM2.Archive
                     {
                         // Animated night billboards (e.g. Piccadilly Circus neon signs) use clean bright
                         // white emission so vivid neon reds/greens/blues glow authentically instead of
-                        // being dulled by the warm window tint.
+                        // being dulled by the warm window tint. When HDR/Bloom is enabled, boost slightly
+                        // above threshold (1.05) for selective night bloom.
+                        bool hdrOn = MM2GameSession.HdrBloomMode > 0;
                         Color nightEmission = (entry.HasAnimatedSequence && entry.ActiveUsingNightFrames)
-                            ? new Color(1.35f, 1.35f, 1.35f, 1f)
-                            : new Color(0.82f, 0.76f, 0.64f, 1f);
+                            ? (hdrOn ? new Color(1.65f, 1.65f, 1.65f, 1f) : new Color(1.35f, 1.35f, 1.35f, 1f))
+                            : (hdrOn ? new Color(1.18f, 1.08f, 0.90f, 1f) : new Color(0.82f, 0.76f, 0.64f, 1f));
                         mat.SetColor("_EmissionColor", nightEmission);
                     }
                 }
