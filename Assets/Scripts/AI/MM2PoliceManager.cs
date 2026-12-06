@@ -1233,8 +1233,27 @@ namespace MM2.AI
                 {
                     cop.Siren1Glow.SetActive(!phase0);
                 }
-                if (cop.RedRoofLight != null) cop.RedRoofLight.enabled = phase0;
-                if (cop.BlueRoofLight != null) cop.BlueRoofLight.enabled = !phase0;
+                bool boostStrobe = MM2GameSession.DynamicVehicleLightsMode >= 2;
+                float strobeIntensity = boostStrobe ? 11.5f : 4.5f;
+                float strobeRange = boostStrobe ? 22f : 14f;
+                if (cop.RedRoofLight != null)
+                {
+                    cop.RedRoofLight.enabled = phase0;
+                    if (phase0)
+                    {
+                        cop.RedRoofLight.intensity = strobeIntensity;
+                        cop.RedRoofLight.range = strobeRange;
+                    }
+                }
+                if (cop.BlueRoofLight != null)
+                {
+                    cop.BlueRoofLight.enabled = !phase0;
+                    if (!phase0)
+                    {
+                        cop.BlueRoofLight.intensity = strobeIntensity;
+                        cop.BlueRoofLight.range = strobeRange;
+                    }
+                }
 
                 // Switch between wail siren (far) and fast yelp siren (within 24m of target)
                 if (cop.SirenSource != null && cop.TargetTransform != null)

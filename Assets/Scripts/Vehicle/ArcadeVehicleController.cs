@@ -34,6 +34,9 @@ namespace MM2.Vehicle
         public bool sirensOn;
         private Light leftHeadlightBeam;
         private Light rightHeadlightBeam;
+        private Light rearBrakeGlowLight;
+        private Light playerSirenLight;
+        private int lastAppliedDynamicLightsMode = -1;
 
         public bool HasSirens => siren0GlowObj != null || siren1GlowObj != null;
 
@@ -537,6 +540,7 @@ namespace MM2.Vehicle
                 headlightsGlowObj.SetActive(headlightsOn);
             }
             EnsureHeadlightBeams();
+            ApplyHeadlightBeamTuning();
             if (leftHeadlightBeam != null) leftHeadlightBeam.enabled = headlightsOn;
             if (rightHeadlightBeam != null) rightHeadlightBeam.enabled = headlightsOn;
         }
@@ -548,6 +552,18 @@ namespace MM2.Vehicle
             {
                 if (siren0GlowObj != null && siren0GlowObj.activeSelf) siren0GlowObj.SetActive(false);
                 if (siren1GlowObj != null && siren1GlowObj.activeSelf) siren1GlowObj.SetActive(false);
+                if (playerSirenLight != null && playerSirenLight.enabled) playerSirenLight.enabled = false;
+            }
+        }
+
+        public void RefreshDynamicLightsMode()
+        {
+            lastAppliedDynamicLightsMode = -1;
+            ApplyHeadlightBeamTuning();
+            if (MM2.UI.MM2GameSession.DynamicVehicleLightsMode <= 0)
+            {
+                if (rearBrakeGlowLight != null && rearBrakeGlowLight.enabled) rearBrakeGlowLight.enabled = false;
+                if (playerSirenLight != null && playerSirenLight.enabled) playerSirenLight.enabled = false;
             }
         }
 
@@ -561,6 +577,87 @@ namespace MM2.Vehicle
 
             leftHeadlightBeam = GetOrCreateHeadlightSpot("MM2_HeadlightBeam_L", new Vector3(-beamX, beamY, beamZ));
             rightHeadlightBeam = GetOrCreateHeadlightSpot("MM2_HeadlightBeam_R", new Vector3(beamX, beamY, beamZ));
+        }
+
+        private void ApplyHeadlightBeamTuning()
+        {
+            int mode = MM2.UI.MM2GameSession.DynamicVehicleLightsMode;
+            if (lastAppliedDynamicLightsMode == mode) return;
+            lastAppliedDynamicLightsMode = mode;
+
+            bool enhanced = mode >= 1;
+            Color beamColor = enhanced ? new Color(1.0f, 0.95f, 0.84f, 1f) : new Color(1.0f, 0.96f, 0.86f, 1f);
+            float range = enhanced ? 86f : 68f;
+            float spotAngle = enhanced ? 70f : 56f;
+            float innerAngle = enhanced ? 36f : 28f;
+            float intensity = enhanced ? 28f : 18f;
+
+            if (leftHeadlightBeam != null)
+            {
+                leftHeadlightBeam.color = beamColor;
+                leftHeadlightBeam.range = range;
+                leftHeadlightBeam.spotAngle = spotAngle;
+                leftHeadlightBeam.innerSpotAngle = innerAngle;
+                leftHeadlightBeam.intensity = intensity;
+            }
+            if (rightHeadlightBeam != null)
+            {
+                rightHeadlightBeam.color = beamColor;
+                rightHeadlightBeam.range = range;
+                rightHeadlightBeam.spotAngle = spotAngle;
+                rightHeadlightBeam.innerSpotAngle = innerAngle;
+                rightHeadlightBeam.intensity = intensity;
+            }
+        }
+
+        private Light GetOrCreateRearBrakeLight()
+        {
+            if (rearBrakeGlowLight != null) return rearBrakeGlowLight;
+
+            float rearY = rearLeftCollider != null ? rearLeftCollider.transform.localPosition.y + 0.38f : 0.62f;
+            float rearZ = rearLeftCollider != null ? -Mathf.Abs(rearLeftCollider.transform.localPosition.z) - 0.92f : -2.25f;
+
+            Transform t = transform.Find("MM2_RearBrakeGlow");
+            GameObject go = t != null ? t.gameObject : new GameObject("MM2_RearBrakeGlow");
+            go.transform.SetParent(transform, false);
+            go.transform.localPosition = new Vector3(0f, rearY, rearZ);
+
+            Light pt = go.GetComponent<Light>();
+            if (pt == null) pt = go.AddComponent<Light>();
+            pt.type = LightType.Point;
+            pt.shadows = LightShadows.None;
+            pt.color = new Color(1f, 0.10f, 0.08f, 1f);
+            pt.range = 9.5f;
+            pt.intensity = 4.2f;
+            pt.enabled = false;
+            rearBrakeGlowLight = pt;
+            return rearBrakeGlowLight;
+        }
+
+        private Light GetOrCreatePlayerSirenLight()
+        {
+            if (playerSirenLight != null) return playerSirenLight;
+
+            float roofY = 1.65f;
+            if (siren0GlowObj != null)
+            {
+                roofY = Mathf.Max(1.1f, siren0GlowObj.transform.localPosition.y + 0.25f);
+            }
+
+            Transform t = transform.Find("MM2_PlayerSirenStrobe");
+            GameObject go = t != null ? t.gameObject : new GameObject("MM2_PlayerSirenStrobe");
+            go.transform.SetParent(transform, false);
+            go.transform.localPosition = new Vector3(0f, roofY, 0f);
+
+            Light pt = go.GetComponent<Light>();
+            if (pt == null) pt = go.AddComponent<Light>();
+            pt.type = LightType.Point;
+            pt.shadows = LightShadows.None;
+            pt.range = 20f;
+            pt.intensity = 10.5f;
+            pt.enabled = false;
+            playerSirenLight = pt;
+            return playerSirenLight;
         }
 
         private Light GetOrCreateHeadlightSpot(string childName, Vector3 localPos)
@@ -596,6 +693,11 @@ namespace MM2.Vehicle
             if (headlightsOn && (leftHeadlightBeam == null || rightHeadlightBeam == null))
             {
                 EnsureHeadlightBeams();
+                lastAppliedDynamicLightsMode = -1;
+            }
+            if (leftHeadlightBeam != null || rightHeadlightBeam != null)
+            {
+                ApplyHeadlightBeamTuning();
             }
             if (leftHeadlightBeam != null && leftHeadlightBeam.enabled != headlightsOn)
             {
@@ -612,15 +714,46 @@ namespace MM2.Vehicle
                            (forwardSpeed > 0.5f && currentThrottle < -0.05f) ||
                            (Mathf.Abs(forwardSpeed) <= 0.5f && currentThrottle < -0.05f);
             bool reversing = forwardSpeed < -0.4f && currentThrottle < -0.05f;
+            bool showBrake = braking && !reversing;
 
             if (brakelightsGlowObj != null)
             {
-                bool showBrake = braking && !reversing;
                 if (brakelightsGlowObj.activeSelf != showBrake) brakelightsGlowObj.SetActive(showBrake);
             }
             if (reverselightsGlowObj != null)
             {
                 if (reverselightsGlowObj.activeSelf != reversing) reverselightsGlowObj.SetActive(reversing);
+            }
+
+            bool enhancedPlayerLights = MM2.UI.MM2GameSession.DynamicVehicleLightsMode >= 1;
+            if (enhancedPlayerLights)
+            {
+                bool wantRearGlow = showBrake || reversing;
+                if (wantRearGlow)
+                {
+                    Light rearLt = GetOrCreateRearBrakeLight();
+                    if (showBrake)
+                    {
+                        rearLt.color = new Color(1.0f, 0.10f, 0.08f, 1f);
+                        rearLt.range = 9.5f;
+                        rearLt.intensity = 4.2f;
+                    }
+                    else
+                    {
+                        rearLt.color = new Color(0.92f, 0.96f, 1.0f, 1f);
+                        rearLt.range = 8.0f;
+                        rearLt.intensity = 3.2f;
+                    }
+                    if (!rearLt.enabled) rearLt.enabled = true;
+                }
+                else if (rearBrakeGlowLight != null && rearBrakeGlowLight.enabled)
+                {
+                    rearBrakeGlowLight.enabled = false;
+                }
+            }
+            else if (rearBrakeGlowLight != null && rearBrakeGlowLight.enabled)
+            {
+                rearBrakeGlowLight.enabled = false;
             }
 
             if (sirensOn && HasSirens)
@@ -634,11 +767,25 @@ namespace MM2.Vehicle
                 {
                     siren1GlowObj.SetActive(!phase0);
                 }
+
+                if (enhancedPlayerLights)
+                {
+                    Light sirenLt = GetOrCreatePlayerSirenLight();
+                    sirenLt.color = phase0
+                        ? new Color(1.0f, 0.10f, 0.10f, 1f)
+                        : new Color(0.12f, 0.44f, 1.0f, 1f);
+                    if (!sirenLt.enabled) sirenLt.enabled = true;
+                }
+                else if (playerSirenLight != null && playerSirenLight.enabled)
+                {
+                    playerSirenLight.enabled = false;
+                }
             }
             else
             {
                 if (siren0GlowObj != null && siren0GlowObj.activeSelf) siren0GlowObj.SetActive(false);
                 if (siren1GlowObj != null && siren1GlowObj.activeSelf) siren1GlowObj.SetActive(false);
+                if (playerSirenLight != null && playerSirenLight.enabled) playerSirenLight.enabled = false;
             }
         }
 

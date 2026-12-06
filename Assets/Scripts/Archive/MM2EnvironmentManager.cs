@@ -7,6 +7,7 @@ using UnityEngine.Rendering.Universal;
 #if ENABLE_INPUT_SYSTEM
 using UnityEngine.InputSystem;
 #endif
+using MM2.AI;
 using MM2.CameraSystem;
 using MM2.UI;
 using MM2.Vehicle;
@@ -723,6 +724,16 @@ namespace MM2.Archive
             if (MM2GameSession.EnableEnhancedWater)
             {
                 UpdateEnhancedWaterScroll(Time.time);
+            }
+
+            // Pooled nearby AI traffic/police/opponent headlight beams (zero cost when mode < 2)
+            if (MM2GameSession.DynamicVehicleLightsMode >= 2)
+            {
+                UpdatePooledAiHeadlights();
+            }
+            else if (pooledAiHeadlightsActive)
+            {
+                DisablePooledAiHeadlights();
             }
 
             // Update rain particle follower and audio crossfade
@@ -1832,6 +1843,214 @@ namespace MM2.Archive
             if (cachedHorizonWaterMaterial != null && cachedHorizonWaterMaterial.HasProperty("_BaseMap"))
             {
                 cachedHorizonWaterMaterial.SetTextureOffset("_BaseMap", scrollOffset);
+            }
+        }
+
+        // =====================================================================
+        // OPT-IN DYNAMIC VEHICLE LIGHTS (PLAYER + POOLED AI HEADLIGHTS)
+        // =====================================================================
+        private const int MaxPooledAiHeadlights = 6;
+        private const float MaxPooledAiHeadlightRangeSq = 78f * 78f;
+
+        private struct AiHeadlightCandidate
+        {
+            public Transform Vehicle;
+            public float ScoreSq;
+            public float HalfLength;
+            public float Height;
+        }
+
+        private Light[] pooledAiHeadlights;
+        private readonly AiHeadlightCandidate[] aiHeadlightCandidates = new AiHeadlightCandidate[MaxPooledAiHeadlights];
+        private bool pooledAiHeadlightsActive;
+
+        public static void ApplyDynamicVehicleLightsMode()
+        {
+            if (ArcadeVehicleController.ActivePlayerCar != null)
+            {
+                ArcadeVehicleController.ActivePlayerCar.RefreshDynamicLightsMode();
+            }
+
+            if (Instance != null && MM2GameSession.DynamicVehicleLightsMode < 2)
+            {
+                Instance.DisablePooledAiHeadlights();
+            }
+        }
+
+        private void EnsurePooledAiHeadlights()
+        {
+            if (pooledAiHeadlights != null) return;
+
+            pooledAiHeadlights = new Light[MaxPooledAiHeadlights];
+            for (int i = 0; i < MaxPooledAiHeadlights; i++)
+            {
+                GameObject go = new GameObject($"MM2_PooledAiHeadlight_{i}");
+                go.transform.SetParent(transform, false);
+                Light spot = go.AddComponent<Light>();
+                spot.type = LightType.Spot;
+                spot.color = new Color(1.0f, 0.94f, 0.80f, 1f);
+                spot.range = 34f;
+                spot.spotAngle = 58f;
+                spot.innerSpotAngle = 24f;
+                spot.intensity = 13.5f;
+                spot.shadows = LightShadows.None;
+                spot.enabled = false;
+                pooledAiHeadlights[i] = spot;
+            }
+        }
+
+        private void DisablePooledAiHeadlights()
+        {
+            if (pooledAiHeadlights != null)
+            {
+                for (int i = 0; i < pooledAiHeadlights.Length; i++)
+                {
+                    if (pooledAiHeadlights[i] != null && pooledAiHeadlights[i].enabled)
+                    {
+                        pooledAiHeadlights[i].enabled = false;
+                    }
+                }
+            }
+            pooledAiHeadlightsActive = false;
+        }
+
+        private void ConsiderAiHeadlightCandidate(
+            Transform vehicle,
+            float halfLength,
+            float height,
+            Vector3 camPos,
+            Vector3 camFwd,
+            ref int count
+        )
+        {
+            if (vehicle == null || !vehicle.gameObject.activeInHierarchy) return;
+            Vector3 delta = vehicle.position - camPos;
+            float distSq = delta.sqrMagnitude;
+            if (distSq > MaxPooledAiHeadlightRangeSq) return;
+
+            // Slightly prioritize vehicles in front of the camera so visible road pools get slots first
+            float scoreSq = Vector3.Dot(delta, camFwd) < -6f ? distSq * 2.25f : distSq;
+
+            if (count < MaxPooledAiHeadlights)
+            {
+                aiHeadlightCandidates[count++] = new AiHeadlightCandidate
+                {
+                    Vehicle = vehicle,
+                    ScoreSq = scoreSq,
+                    HalfLength = halfLength,
+                    Height = height
+                };
+                return;
+            }
+
+            int worstIdx = 0;
+            float worstScore = aiHeadlightCandidates[0].ScoreSq;
+            for (int i = 1; i < MaxPooledAiHeadlights; i++)
+            {
+                if (aiHeadlightCandidates[i].ScoreSq > worstScore)
+                {
+                    worstScore = aiHeadlightCandidates[i].ScoreSq;
+                    worstIdx = i;
+                }
+            }
+
+            if (scoreSq < worstScore)
+            {
+                aiHeadlightCandidates[worstIdx] = new AiHeadlightCandidate
+                {
+                    Vehicle = vehicle,
+                    ScoreSq = scoreSq,
+                    HalfLength = halfLength,
+                    Height = height
+                };
+            }
+        }
+
+        private void UpdatePooledAiHeadlights()
+        {
+            Camera cam = Camera.main;
+            if (cam == null)
+            {
+                if (pooledAiHeadlightsActive) DisablePooledAiHeadlights();
+                return;
+            }
+
+            bool darkOrBadWeather = ShouldHeadlightsBeOn(CurrentTimeOfDayIndex, CurrentWeatherIndex);
+            Vector3 camPos = cam.transform.position;
+            Vector3 camFwd = cam.transform.forward;
+            int count = 0;
+
+            // 1. Police cruisers (always eligible in Pursuit, or in Night/Evening/Fog/Rain)
+            MM2PoliceManager policeMgr = MM2PoliceManager.Instance;
+            if (policeMgr != null)
+            {
+                IReadOnlyList<MM2PoliceAgent> cops = policeMgr.ActiveCops;
+                for (int i = 0; i < cops.Count; i++)
+                {
+                    MM2PoliceAgent cop = cops[i];
+                    if (cop == null) continue;
+                    if (darkOrBadWeather || cop.State == MM2PoliceState.Pursuit)
+                    {
+                        ConsiderAiHeadlightCandidate(cop.transform, cop.HalfLength, 0.72f, camPos, camFwd, ref count);
+                    }
+                }
+            }
+
+            // 2. Race opponents (eligible in Night/Evening/Fog/Rain)
+            if (darkOrBadWeather)
+            {
+                MM2OpponentManager oppMgr = MM2OpponentManager.Instance;
+                if (oppMgr != null)
+                {
+                    IReadOnlyList<MM2OpponentAgent> opps = oppMgr.ActiveOpponents;
+                    for (int i = 0; i < opps.Count; i++)
+                    {
+                        MM2OpponentAgent opp = opps[i];
+                        if (opp == null) continue;
+                        ConsiderAiHeadlightCandidate(opp.transform, opp.HalfLength, 0.70f, camPos, camFwd, ref count);
+                    }
+                }
+
+                // 3. Ambient city traffic (eligible in Night/Evening/Fog/Rain)
+                MM2TrafficManager trafficMgr = MM2TrafficManager.Instance;
+                if (trafficMgr != null)
+                {
+                    IReadOnlyList<MM2AmbientVehicleAgent> agents = trafficMgr.ActiveAgents;
+                    for (int i = 0; i < agents.Count; i++)
+                    {
+                        MM2AmbientVehicleAgent agent = agents[i];
+                        if (agent == null) continue;
+                        ConsiderAiHeadlightCandidate(agent.transform, agent.HalfLength, 0.72f, camPos, camFwd, ref count);
+                    }
+                }
+            }
+
+            if (count == 0)
+            {
+                if (pooledAiHeadlightsActive) DisablePooledAiHeadlights();
+                return;
+            }
+
+            EnsurePooledAiHeadlights();
+            pooledAiHeadlightsActive = true;
+
+            Quaternion downwardPitch = Quaternion.Euler(9.5f, 0f, 0f);
+            for (int i = 0; i < MaxPooledAiHeadlights; i++)
+            {
+                Light spot = pooledAiHeadlights[i];
+                if (spot == null) continue;
+                if (i < count && aiHeadlightCandidates[i].Vehicle != null)
+                {
+                    AiHeadlightCandidate c = aiHeadlightCandidates[i];
+                    Transform vt = c.Vehicle;
+                    spot.transform.position = vt.position + vt.forward * (c.HalfLength + 0.15f) + vt.up * c.Height;
+                    spot.transform.rotation = vt.rotation * downwardPitch;
+                    if (!spot.enabled) spot.enabled = true;
+                }
+                else if (spot.enabled)
+                {
+                    spot.enabled = false;
+                }
             }
         }
 
